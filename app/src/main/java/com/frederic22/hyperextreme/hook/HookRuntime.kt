@@ -8,10 +8,12 @@ import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
+import com.frederic22.hyperextreme.data.FoldFlag
 import com.frederic22.hyperextreme.data.MaskComposer
 import com.frederic22.hyperextreme.data.MaskPrefs
 import com.frederic22.hyperextreme.data.MaskProvider
 import com.frederic22.hyperextreme.data.MaskRole
+import com.frederic22.hyperextreme.data.MaskScopeFlag
 import com.frederic22.hyperextreme.data.MaskStore
 import com.frederic22.hyperextreme.data.ScreenDisarm
 import com.frederic22.hyperextreme.data.SystemUiPackageName
@@ -133,6 +135,8 @@ internal object HookRuntime {
         val aliveActive: Boolean,
         /** 「Alive 壁纸基准」壁纸判据（空 = 尚未记录，检测时惰性补记）。 */
         val aliveWallpaperFp: String,
+        /** 「折叠屏四壁纸」开关（2026-12-08, 0xav10086；供互斥判定用）。 */
+        val foldActive: Boolean,
     ) {
         /** 该角色在模块里设置了图片 —— 没有开关，设了就是生效。 */
         fun has(role: MaskRole): Boolean = role.id in present
@@ -228,6 +232,48 @@ internal object HookRuntime {
         return resolved
     }
 
+    /**
+     * 当前默认显示尺寸（2026-12-09, 0xav10086）。
+     *
+     * 折叠/展开时 display 0 会在 1080×2520 / 1916×2160 之间切换，`Resources.getSystem()`
+     * 的缓存不保证同帧刷新；这里直接问 DisplayManager，拿当前模式。
+     */
+    fun displayMetrics(): android.util.DisplayMetrics {
+        val ctx = appContext()
+        if (ctx != null) {
+            runCatching {
+                val dm = ctx.getSystemService(android.hardware.display.DisplayManager::class.java)
+                val display = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+                if (display != null) {
+                    val metrics = android.util.DisplayMetrics()
+                    @Suppress("DEPRECATION")
+                    display.getRealMetrics(metrics)
+                    if (metrics.widthPixels > 0 && metrics.heightPixels > 0) return metrics
+                }
+            }
+        }
+        return android.content.res.Resources.getSystem().displayMetrics
+    }
+
+    /** 当前默认显示是否内屏（宽度 >= 1500；MIX Fold 3 外屏 1080 / 内屏 1916）。 */
+    fun isInnerDisplay(): Boolean = displayMetrics().widthPixels >= 1500
+
+    /**
+     * 锁屏遮罩替换的生效屏幕是否包含当前屏幕（2026-12-10, 0xav10086）。
+     *
+     * 属性不存在时按「内屏+外屏」处理（与旧行为一致）。仅作用于 `subject` /
+     * `subject_mask` 的替换；`crop_subject` 是系统共享文件，见 MODIFICATIONS 的已知限制。
+     */
+    private fun maskScopeAllows(): Boolean {
+        val scope = systemProperty(MaskScopeFlag.PROP).trim().toIntOrNull()
+            ?: MaskPrefs.MASK_SCOPE_BOTH
+        return when (scope) {
+            MaskPrefs.MASK_SCOPE_INNER -> isInnerDisplay()
+            MaskPrefs.MASK_SCOPE_OUTER -> !isInnerDisplay()
+            else -> true
+        }
+    }
+
     /** 取配置；配置一变就顺手把文件同步到磁盘上。 */
     fun config(context: Context): HookConfig? {
         val now = SystemClock.elapsedRealtime()
@@ -261,6 +307,7 @@ internal object HookRuntime {
                 rasterWallpaperFp = data.getString(MaskProvider.KEY_RASTER_FP).orEmpty(),
                 aliveActive = data.getBoolean(MaskProvider.KEY_ALIVE_ACTIVE, false),
                 aliveWallpaperFp = data.getString(MaskProvider.KEY_ALIVE_FP).orEmpty(),
+                foldActive = data.getBoolean(MaskProvider.KEY_FOLD_ACTIVE, false),
             )
         }
 
@@ -861,6 +908,7 @@ internal object HookRuntime {
      * * `subject` / `crop_subject` → 用户给的主体抠图；没给主体但有遮罩时，用"壁纸 ∩ 遮罩"现场合成。
      */
     fun desiredBitmap(context: Context, config: HookConfig, role: MaskRole): Bitmap? {
+        if (!maskScopeAllows()) return null
         if (role == MaskRole.SUBJECT_MASK) {
             return moduleImage(context, MaskRole.SUBJECT_MASK, config.revision)
         }
@@ -868,6 +916,7 @@ internal object HookRuntime {
     }
 
     fun desiredSubject(context: Context, config: HookConfig): Bitmap? {
+        if (!maskScopeAllows()) return null
         desiredCache?.let { if (it.first == config.revision) return it.second }
 
         val subject = if (config.has(MaskRole.SUBJECT)) {
@@ -952,6 +1001,15 @@ internal object HookRuntime {
      * 屏幕比例、尺寸随缩放变化）来合成，主体就会整体错位，`crop_subject` 跟着错。
      */
     private fun readCurrentWallpaper(context: Context): Bitmap? {
+        // 折叠四壁纸启用时，当前锁屏就是槽位静态图（wallpaper4_<inner|outer>_lock.jpg）。
+        // 遮罩替换必须以它为基准，否则会拿系统模板里的旧动漫图去合成主体（用户 2026-12-10 报）。
+        foldLockWallpaperFile()?.let { file ->
+            runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()?.let { bitmap ->
+                reportWallpaperSize(context, bitmap, sourceSpace = false)
+                log("当前壁纸：折叠锁屏槽 ${file.name} ${bitmap.width}×${bitmap.height}")
+                return bitmap
+            }
+        }
         val candidate = WallpaperSource.resolveAny(context)
         if (candidate != null && candidate.sourceSpace) {
             runCatching { BitmapFactory.decodeFile(candidate.path) }.getOrNull()?.let { bitmap ->
@@ -966,6 +1024,22 @@ internal object HookRuntime {
             )
         }
         return null
+    }
+
+    /**
+     * 折叠四壁纸启用时，当前屏幕的锁屏槽静态图。
+     *
+     * 遮罩页的「当前壁纸」、遮罩 ∩ 壁纸合成主体、`crop_subject` 都以它为基准；
+     * 未启用/文件缺失返回 null，回落到原来的系统模板壁纸。
+     */
+    private fun foldLockWallpaperFile(): File? {
+        if (systemProperty(FoldFlag.PROP_ACTIVE).trim() != "1") return null
+        val inner = isInnerDisplay()
+        val file = File(
+            "/data/system/theme_magic/users/${currentUserId()}/wallpaper/image/" +
+                "wallpaper4_${if (inner) "inner" else "outer"}_lock.jpg",
+        )
+        return file.takeIf { it.isFile && it.length() > 0L }
     }
 
     /** 上次回写过的壁纸尺寸，重复的就不必再走一次 binder。 */
@@ -1093,10 +1167,16 @@ internal object HookRuntime {
      * 已应用那份最新。谁先解码成功就用谁（第一份解不出来就退到下一份）。
      */
     private fun pushLockWallpaperThumb(context: Context, force: Boolean = false) {
-        val candidates = listOfNotNull(
-            runCatching { WallpaperSource.appliedLockWallpaper(context) }.getOrNull(),
-            runCatching { WallpaperSource.resolveSourceSpace(context) }.getOrNull(),
-        ).distinctBy { it.absolutePath }.sortedByDescending { it.lastModified() }
+        // 折叠四壁纸启用时，当前锁屏就是槽位静态图，直接以它为缩略图基准。
+        val foldLock = foldLockWallpaperFile()
+        val candidates = if (foldLock != null) {
+            listOf(foldLock)
+        } else {
+            listOfNotNull(
+                runCatching { WallpaperSource.appliedLockWallpaper(context) }.getOrNull(),
+                runCatching { WallpaperSource.resolveSourceSpace(context) }.getOrNull(),
+            ).distinctBy { it.absolutePath }.sortedByDescending { it.lastModified() }
+        }
         for (file in candidates) {
             val fingerprint = "${file.absolutePath}:${file.length()}:${file.lastModified()}"
             if (!force && fingerprint == lastThumbFingerprint) return
@@ -1376,7 +1456,16 @@ internal object HookRuntime {
                 // crop_subject 不是"subject 的副本"：它是把 subject 按壁纸的裁切矩形裁一刀之后的
                 // **显示空间**版本（编辑器 applyEditPageTemplate 里那步 cropBitmap(bitmap, positionInfo, false)）。
                 // SystemUI 拿到之后不带任何变换直接全屏画，所以不裁就会在壁纸被缩放/移动时对不齐。
-                val cropped = cropSubjectForDisplay(context, subject)
+                //
+                // 折叠四壁纸启用时基准已经是显示空间的锁屏槽图（wallpaper4_*_lock.jpg），
+                // 不再套用系统模板的裁切矩形，直接写 subject；否则会按旧动漫模板裁错。
+                val foldBase = foldLockWallpaperFile()
+                val cropped = if (foldBase != null) {
+                    vlog("折叠锁屏槽基准：crop_subject 直接使用主体（跳过模板裁切）")
+                    subject
+                } else {
+                    cropSubjectForDisplay(context, subject)
+                }
                 if (replaceFile(targetFile(context, MaskRole.CROP_SUBJECT), cropped ?: subject)) {
                     applied += MaskRole.CROP_SUBJECT.id
                 }

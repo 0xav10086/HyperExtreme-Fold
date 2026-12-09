@@ -1,0 +1,175 @@
+package com.frederic22.hyperextreme.hook
+
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 0xav10086
+//
+// 四槽位效果路由（2026-12-10, 0xav10086）。
+// 目标：四个槽位可各配一种效果，但**只有当前可见槽位**真正渲染：
+//   内屏/外屏 × 锁屏/桌面 = 四个槽位；折叠、解锁时自动停旧启新。
+// App 把槽位规格写入 debug.hyperextreme.fold_spec_<slot>，本线程按可见槽位选择。
+
+import android.app.KeyguardManager
+import android.content.Context
+import com.frederic22.hyperextreme.data.AliveFlag
+import com.frederic22.hyperextreme.data.FoldFlag
+import com.frederic22.hyperextreme.data.FoldSlot
+import com.frederic22.hyperextreme.data.FoldSlotFlag
+import com.frederic22.hyperextreme.data.MaskPrefs
+import com.frederic22.hyperextreme.data.RasterFlag
+import com.frederic22.hyperextreme.data.SpatialFlag
+
+internal object FoldEffectRouter {
+
+    private const val TICK_MS = 250L
+
+    private fun log(msg: String) = HookRuntime.log("FOLD-ROUTER $msg")
+
+    fun start() {
+        Thread {
+            var lastSlot: String? = null
+            var lastSpec: String? = null
+            while (true) {
+                try {
+                    Thread.sleep(TICK_MS)
+                    val ctx = HookRuntime.appContext()
+                    if (ctx == null) continue
+                    val foldActive = HookRuntime.systemProperty(FoldFlag.PROP_ACTIVE).trim() == "1"
+                    val multi = HookRuntime.systemProperty(FoldFlag.PROP_MULTI).trim() == "1"
+                    if (!foldActive || !multi) {
+                        if (lastSlot != null) {
+                            // foldActive 仍开但 multi 暂时为 0：这是「应用壁纸」的过渡态，
+                            // 只强制关闭当前链，不能让普通视差回落到全局背景。
+                            stopAll(ctx, release = !foldActive)
+                            lastSlot = null
+                            lastSpec = null
+                        }
+                        continue
+                    }
+                    val slot = activeSlot(ctx) ?: continue
+                    val spec = HookRuntime.systemProperty(FoldSlotFlag.specProp(slot))
+                        .trim().ifEmpty { "none" }
+                    if (slot.key == lastSlot && spec == lastSpec) continue
+                    log("可见槽位=${slot.key} 规格=$spec（旧=${lastSlot}/${lastSpec}）")
+                    stopAll(ctx, release = false)
+                    start(ctx, slot, spec)
+                    lastSlot = slot.key
+                    lastSpec = spec
+                } catch (t: Throwable) {
+                    log("异常：${t.javaClass.simpleName}: ${t.message}")
+                    runCatching { Thread.sleep(500L) }
+                }
+            }
+        }.apply { isDaemon = true }.start()
+        log("已启动（按当前可见槽位选择效果）")
+    }
+
+    /** 当前可见槽位：display 0 宽度判内外屏，KeyguardManager 判断锁屏/桌面。 */
+    private fun activeSlot(ctx: Context): FoldSlot? {
+        val inner = HookRuntime.isInnerDisplay()
+        val km = ctx.getSystemService(KeyguardManager::class.java)
+        val locked = km?.isKeyguardLocked == true
+        return FoldSlot.fromKey("${if (inner) "inner" else "outer"}_${if (locked) "lock" else "home"}")
+    }
+
+    private fun stopAll(ctx: Context, release: Boolean) {
+        // 视差是 SystemUI 内进程对象：释放覆盖（普通视差可恢复）或强制关闭。
+        runCatching {
+            if (release) ParallaxBg.onFoldRouterRelease(ctx) else ParallaxBg.onFoldRouterForceOff(ctx)
+        }
+        // 三条重链：先清 active，避免旧链继续出帧。
+        setProp(RasterFlag.PROP_ACTIVE, "0")
+        setProp(SpatialFlag.PROP_ACTIVE, "0")
+        setProp(AliveFlag.PROP_ACTIVE, "0")
+    }
+
+    private fun start(ctx: Context, slot: FoldSlot, spec: String) {
+        val parts = spec.split('|')
+        when (parts.firstOrNull()) {
+            "parallax" -> {
+                // onFoldSlotChanged 内部会置 foldRouterActive=true；只调一次，
+                // 避免先以“空槽位”应用一帧普通视差。
+                ParallaxBg.onFoldSlotChanged(ctx, slot.key)
+            }
+            "raster" -> startRaster(slot, parts)
+            "spatial" -> startSpatial(slot, parts)
+            "alive" -> startAlive(slot, parts)
+            else -> Unit
+        }
+    }
+
+    private fun startRaster(slot: FoldSlot, p: List<String>) {
+        val id = p.getOrNull(1).orEmpty()
+        if (id.isEmpty()) return
+        val mirror = p.getOrNull(2) == "1"
+        val panDeg = p.getOrNull(3)?.toIntOrNull() ?: 25
+        val transition = p.getOrNull(4)?.toIntOrNull() ?: 0
+        val settle = p.getOrNull(5) != "0"
+        val scope = if (slot.isLock) MaskPrefs.SPATIAL_SCOPE_LOCK else MaskPrefs.SPATIAL_SCOPE_DESKTOP
+        val display = if (slot.isInner) 0 else 1
+        clearHeavy()
+        setProp(RasterFlag.PROP_KEY, id)
+        setProp(RasterFlag.PROP_SCOPE, scope.toString())
+        setProp(RasterFlag.PROP_LOCKDEPTH, "0")
+        setProp(RasterFlag.PROP_PAN_DEG, panDeg.toString())
+        setProp(RasterFlag.PROP_TRANSITION, transition.toString())
+        setProp(RasterFlag.PROP_SETTLE, if (settle) "1" else "0")
+        setProp(RasterFlag.PROP_MIRROR, if (mirror) "1" else "0")
+        setProp(RasterFlag.PROP_FOLD_DISPLAY, display.toString())
+        setProp(RasterFlag.PROP_ACTIVE, "1")
+        log("启动光栅槽位=${slot.key} key=$id scope=$scope display=$display")
+    }
+
+    private fun startSpatial(slot: FoldSlot, p: List<String>) {
+        val key = p.getOrNull(1).orEmpty()
+        if (key.isEmpty()) return
+        val crop = p.getOrNull(2).orEmpty()
+        val lockDepth = p.getOrNull(3) == "1"
+        val scope = if (slot.isLock) MaskPrefs.SPATIAL_SCOPE_LOCK else MaskPrefs.SPATIAL_SCOPE_DESKTOP
+        val display = if (slot.isInner) 0 else 1
+        clearHeavy()
+        setProp(SpatialFlag.PROP_KEY, key)
+        setProp(SpatialFlag.PROP_SCOPE, scope.toString())
+        setProp(SpatialFlag.PROP_LOCKDEPTH, if (lockDepth) "1" else "0")
+        setProp(SpatialFlag.PROP_CROP, crop.replace(" ", ""))
+        setProp(SpatialFlag.PROP_FOLD_DISPLAY, display.toString())
+        setProp(SpatialFlag.PROP_ACTIVE, "1")
+        log("启动空间槽位=${slot.key} key=$key scope=$scope display=$display")
+    }
+
+    private fun startAlive(slot: FoldSlot, p: List<String>) {
+        if (!slot.isLock) return
+        val id = p.getOrNull(1).orEmpty()
+        if (id.isEmpty()) return
+        val style = p.getOrNull(2)?.toIntOrNull() ?: 0
+        val ver = p.getOrNull(3).orEmpty()
+        val depth = p.getOrNull(4) == "1"
+        val display = if (slot.isInner) 0 else 1
+        clearHeavy()
+        setProp(AliveFlag.PROP_KEY, id)
+        setProp(AliveFlag.PROP_SCOPE, MaskPrefs.SPATIAL_SCOPE_LOCK.toString())
+        setProp(AliveFlag.PROP_STYLE, style.toString())
+        setProp(AliveFlag.PROP_VER, ver)
+        setProp(AliveFlag.PROP_DEPTH, if (depth) "1" else "0")
+        setProp(AliveFlag.PROP_FOLD_DISPLAY, display.toString())
+        setProp(AliveFlag.PROP_ACTIVE, "1")
+        log("启动 Alive 槽位=${slot.key} key=$id style=$style display=$display")
+    }
+
+    private fun clearHeavy() {
+        setProp(RasterFlag.PROP_ACTIVE, "0")
+        setProp(SpatialFlag.PROP_ACTIVE, "0")
+        setProp(AliveFlag.PROP_ACTIVE, "0")
+    }
+
+    /**
+     * 直接写 `debug.*` 系统属性（SystemUI 是 system uid，不需要 root）。
+     * 失败只打日志；属性通道失败时效果不会启动，静态图仍兜底。
+     */
+    private fun setProp(key: String, value: String) {
+        runCatching {
+            val cls = Class.forName("android.os.SystemProperties")
+            cls.getMethod("set", String::class.java, String::class.java)
+                .invoke(null, key, value)
+        }.onFailure { log("setprop $key 失败：${it.javaClass.simpleName}: ${it.message}") }
+    }
+}

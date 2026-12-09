@@ -153,6 +153,12 @@ internal enum class DetailPage {
 
     /** 第三方许可证列表（2026-11-24：从关于页拆出来的二级页，每条许可一个 Card）。 */
     Licenses,
+
+    /**
+     * 「折叠屏四壁纸」二级页（2026-12-08, 0xav10086）。
+     * 正式 UI 见 [com.frederic22.hyperextreme.ui.FoldWallpaperDetail]（阶段 3 已完成）。
+     */
+    FoldWallpaper,
 }
 
 // 二级页（[DetailPage]）的转场**不归本文件管**：它现在是独立 Activity（[MaskDetailActivity]），
@@ -944,7 +950,7 @@ internal fun TabColumn(content: @Composable () -> Unit) {
  * ## 布局不是"几行文字排成一列"，而是三个盒子叠着放
  *
  * 照搬它的做法（它自己的注释写明是学 KernelSU 的 HomeMiuix 卡片）：
- * 左上 = 状态 + 版本号，左下 = `HyperExtreme`，右下 = 一个 **110dp 的大图标故意溢出卡片**
+ * 左上 = 状态 + 版本号，左下 = `HyperExtreme Fold`，右下 = 一个 **110dp 的大图标故意溢出卡片**
  * （`offset(27dp, 31dp)` 把它推出右下角，溢出部分靠卡片裁切）——
  * 左下与右下在对角上互相抵住，中间那片空正是"不显拥挤"的关键；三样排成一列就会挤在顶部。
  *
@@ -1083,7 +1089,7 @@ internal fun BigStatusCard(
                         .padding(16.dp, 10.dp),
                     contentAlignment = Alignment.BottomStart,
                 ) {
-                    Text(text = "HyperExtreme", fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    Text(text = "HyperExtreme Fold", fontSize = 16.sp, fontWeight = FontWeight.Medium)
                 }
                 // 左上角：状态 + 版本号。
                 Box(

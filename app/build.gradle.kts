@@ -1,3 +1,10 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 0xav10086
+//
+// MODIFIED(2026-12-08, 0xav10086): 本文件基于上游 HyperExtreme（22Frederic）修改。
+//   applicationId 改为 io.github.bemlyav86happy.hyperextreme.fold（fork 独立分发身份）；
+//   versionCode/versionName 重置为 1 / 1.0.0；其余不变。详见仓库根 MODIFICATIONS.md。
+//
 // `java` 在这个脚本里被 Gradle 的 java 插件扩展占用，用别名 import 绕开，
 // 否则 `java.util.Properties` 会被解析成 `JavaPluginExtension.util`。
 import java.util.Properties as JavaProperties
@@ -15,6 +22,9 @@ val keystoreProps = rootProject.file("keystore.properties").takeIf { it.exists()
 }
 
 android {
+    // namespace 保持上游的 com.frederic22.hyperextreme：Kotlin 包名未改（避免全仓 483 处
+    // 机械性大 diff），R 类与 Manifest 相对组件名继续按上游解析；安装身份（applicationId）
+    // 才是 LSPosed 模块识别与分发用的包名。
     namespace = "com.frederic22.hyperextreme"
     compileSdk = 37
     // miuix 0.9.5 的 AAR 元数据要求 minCompileSdk=37 / minCompileMinorSdk=2
@@ -33,11 +43,11 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.frederic22.hyperextreme"
+        applicationId = "io.github.bemlyav86happy.hyperextreme.fold"
         minSdk = 33
         targetSdk = 37
-        versionCode = 1102006
-        versionName = "1.1 Beta2"
+        versionCode = 1
+        versionName = "1.0.0"
 
         ndk {
             abiFilters += "arm64-v8a"

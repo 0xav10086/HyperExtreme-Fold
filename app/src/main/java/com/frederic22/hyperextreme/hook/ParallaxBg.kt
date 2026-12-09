@@ -130,7 +130,7 @@ import kotlin.math.sin
  */
 internal object ParallaxBg {
 
-    const val ACTION = "com.frederic22.hyperextreme.action.PARALLAX_BG"
+    const val ACTION = "io.github.bemlyav86happy.hyperextreme.fold.action.PARALLAX_BG" // MODIFIED(2026-12-08, 0xav10086) 跟随 applicationId
     const val EXTRA_TOKEN = "token"
     const val EXTRA_ON = "on"
 
@@ -143,6 +143,10 @@ internal object ParallaxBg {
 
     /** 调试（v11）：主体副本开关的 extra——`am broadcast … --ei copy 0/1`（A/B 验证副本对齐用）。 */
     const val EXTRA_COPY = "copy"
+
+    /** 调试（2026-12-09）：分别设置背景层 / 主体层 alpha（0 = 隐藏）。 */
+    const val EXTRA_DEBUG_BG_ALPHA = "debug_bg_alpha"
+    const val EXTRA_DEBUG_SUBJ_ALPHA = "debug_subj_alpha"
 
     // ---------------------------------------------------------------- 参数
     //
@@ -296,6 +300,12 @@ internal object ParallaxBg {
 
     /** 配置缓存时长（与 LockScreenTone 同款：锁屏一轮刷新可能连续命中，没必要次次跨进程）。 */
     private const val CONFIG_TTL_MS = 3_000L
+
+    /**
+     * 内屏判定阈值（display 宽度，px）：MIX Fold 3 外屏 1080 / 内屏 1916。
+     * 折叠态 display 0 会切到外屏，所以宽度是判断"当前是不是内屏"最可靠的信号。
+     */
+    private const val INNER_WIDTH_LIMIT = 1500
 
     /** 视图 id 名（`aapt2` 从真机 APK 资源表核对过）。 */
     private const val ID_BG_LAYER = "keyguard_background_layer"
@@ -1123,6 +1133,17 @@ internal object ParallaxBg {
                         mainHandler.post { runCatching { ParallaxSubjectLayer.exitCalibration() } }
                         return
                     }
+                    // 调试（2026-12-09）：分别隐藏背景层 / 主体层，区分「画错」与「被系统壁纸盖住」。
+                    if (intent.hasExtra(EXTRA_DEBUG_BG_ALPHA) ||
+                        intent.hasExtra(EXTRA_DEBUG_SUBJ_ALPHA)
+                    ) {
+                        val bg = intent.getFloatExtra(EXTRA_DEBUG_BG_ALPHA, 1f)
+                        val subj = intent.getFloatExtra(EXTRA_DEBUG_SUBJ_ALPHA, 1f)
+                        mainHandler.post {
+                            runCatching { ParallaxSubjectLayer.setLayerAlpha(bg, subj) }
+                        }
+                        return
+                    }
                     // 「视差效果覆盖桌面」选项变化（2026-10-21）：**独立于总开关**，
                     // 只决定要不要在桌面建层。收到即生效（不依赖 prefs 文件刷新）。
                     if (intent.hasExtra(EXTRA_COVER)) {
@@ -1226,7 +1247,17 @@ internal object ParallaxBg {
         val bgAmp: Float = DEFAULT_BG_AMP_PX,
         val homeWait: Float = DEFAULT_HOME_WAIT_S,
         val gyroDeg: Float = DEFAULT_GYRO_DEG,
-    )
+        /**
+         * 折叠槽位视差（2026-12-09, 0xav10086）：
+         * 空 = 关闭；`inner_lock` / `inner_home` / `outer_lock` / `outer_home`。
+         */
+        val foldSlot: String = "",
+    ) {
+        val foldEnabled: Boolean get() = foldSlot.isNotEmpty()
+        val foldHome: Boolean get() = foldSlot.endsWith("_home")
+        val foldLock: Boolean get() = foldSlot.endsWith("_lock")
+        val foldInner: Boolean get() = foldSlot.startsWith("inner_")
+    }
 
     /** config 还没读到过时的运行兜底：只有默认参数、`active=false`（防误显示）。 */
     private val defaultConfig = ParallaxConfig(active = false, revision = 0L)
@@ -1257,6 +1288,91 @@ internal object ParallaxBg {
     @Volatile
     private var configFailedAt = 0L
 
+    /**
+     * 四槽位路由覆盖（2026-12-10, 0xav10086）：
+     * 路由线程按当前可见槽位设置 slot；激活时覆盖 provider 的 active/foldSlot，
+     * 关闭后回落到普通视差配置。
+     */
+    @Volatile
+    private var foldRouterActive = false
+
+    @Volatile
+    private var foldRouterSlot = ""
+
+    /**
+     * 路由切换代次（2026-12-10, 0xav10086）：
+     * `stopAll` 与 `start` 会连续触发两次异步重读；旧代次慢一拍落地会把新槽位覆盖掉。
+     * 每次路由变更自增，异步结果只在代次仍然最新时才应用。
+     */
+    @Volatile
+    private var foldRouterGen = 0L
+
+    fun onFoldRouterActive(context: Context, active: Boolean) {
+        foldRouterActive = active
+        if (!active) {
+            foldRouterSlot = ""
+            invalidateBackdrops()
+        }
+        foldRouterGen++
+        reapplyFoldConfig(context, "foldRouter active=$active")
+    }
+
+    /** 路由切到别的效果：强制关闭视差（不回落普通视差）。 */
+    fun onFoldRouterForceOff(context: Context) {
+        foldRouterActive = true
+        foldRouterSlot = ""
+        foldRouterGen++
+        // 可能刚换过壁纸（应用时 multi 0→1）：下次进入视差槽位强制重新解码。
+        invalidateBackdrops()
+        reapplyFoldConfig(context, "foldRouter forceOff")
+    }
+
+    /** 路由完全退出（折叠效果关闭）：释放覆盖，普通视差可恢复。 */
+    fun onFoldRouterRelease(context: Context) {
+        foldRouterActive = false
+        foldRouterSlot = ""
+        foldRouterGen++
+        invalidateBackdrops()
+        reapplyFoldConfig(context, "foldRouter release")
+    }
+
+    /**
+     * 丢弃按槽位缓存的所有背景图（2026-12-10, 0xav10086）。
+     *
+     * 折叠壁纸「应用」会先 `fold_multi=0` 再 `=1`，路由器据此释放一次；
+     * 这时必须让下次激活重新解码，否则换过壁纸后视差仍显示旧图。
+     * 同时作废正在解码的旧请求。
+     */
+    private fun invalidateBackdrops() {
+        imageGen++
+        pendingImage = null
+        imageBitmap = null
+        imageRevision = -1L
+        imageSlot = ""
+        desktopBgBitmap = null
+        desktopBgSlot = ""
+        desktopBgRevision = -1L
+        desktopBgLoading = false
+        desktopBgLoadingSlot = ""
+    }
+
+    fun onFoldSlotChanged(context: Context, slot: String) {
+        foldRouterActive = true
+        foldRouterSlot = slot
+        foldRouterGen++
+        reapplyFoldConfig(context, "foldSlot=$slot")
+    }
+
+    private fun reapplyFoldConfig(context: Context, reason: String) {
+        val app = context.applicationContext ?: context
+        val gen = foldRouterGen
+        Thread {
+            val cfg = parallaxConfig(app, force = true)
+            if (gen != foldRouterGen) return@Thread
+            postApply(app, cfg, reason, gen)
+        }.apply { isDaemon = true }.start()
+    }
+
     private val loggedOnce = ConcurrentHashMap<String, Boolean>()
 
     private fun logOnce(key: String, message: String) {
@@ -1281,7 +1397,11 @@ internal object ParallaxBg {
         }.getOrNull()
         val parsed = bundle?.let {
             ParallaxConfig(
-                active = it.getBoolean(MaskProvider.KEY_PARALLAX_ACTIVE, false),
+                active = if (foldRouterActive) {
+                    foldRouterSlot.isNotEmpty()
+                } else {
+                    it.getBoolean(MaskProvider.KEY_PARALLAX_ACTIVE, false)
+                },
                 revision = it.getLong(MaskProvider.KEY_REVISION, 0L),
                 reverse = it.getBoolean(MaskProvider.KEY_PARALLAX_REVERSE, DEFAULT_REVERSE),
                 subjectScale = it.getFloat(MaskProvider.KEY_PARALLAX_SUBJECT_SCALE, DEFAULT_SUBJECT_SCALE)
@@ -1294,6 +1414,18 @@ internal object ParallaxBg {
                     .saneHomeWait(),
                 gyroDeg = it.getFloat(MaskProvider.KEY_PARALLAX_GYRO_DEG, DEFAULT_GYRO_DEG)
                     .saneGyroDeg(),
+                foldSlot = if (foldRouterActive) {
+                    foldRouterSlot
+                } else {
+                    it.getString(MaskProvider.KEY_FOLD_PARALLAX_SLOT).orEmpty()
+                        .ifEmpty {
+                            if (it.getBoolean(MaskProvider.KEY_FOLD_PARALLAX_INNER_HOME, false)) {
+                                "inner_home"
+                            } else {
+                                ""
+                            }
+                        }
+                },
             )
         } ?: remoteConfig()
         if (parsed == null) {
@@ -1308,18 +1440,34 @@ internal object ParallaxBg {
                 "视差壁纸效果：配置更新 ⇒ active=${parsed.active}，revision=${parsed.revision}，" +
                     "反向=${parsed.reverse}，主体放大=${parsed.subjectScale}，背景放大=${parsed.bgScale}，" +
                     "主体幅度=${parsed.subjectAmp.toInt()}px，背景幅度=${parsed.bgAmp.toInt()}px，" +
-                    "归位等待=${parsed.homeWait}s，最大幅度角=${parsed.gyroDeg.toInt()}°",
+                    "归位等待=${parsed.homeWait}s，最大幅度角=${parsed.gyroDeg.toInt()}°" +
+                    if (parsed.foldSlot.isNotEmpty()) "，折叠槽位=${parsed.foldSlot}" else "",
             )
         }
         return parsed
     }
 
     private fun remoteConfig(): ParallaxConfig? {
+        if (foldRouterActive) {
+            return ParallaxConfig(
+                active = foldRouterSlot.isNotEmpty(),
+                revision = 0L,
+                foldSlot = foldRouterSlot,
+            )
+        }
         val active = HookRuntime.remoteBoolean(MaskPrefs.KEY_PARALLAX_ACTIVE) ?: return null
         return ParallaxConfig(
             active = active,
             revision = 0L,
             reverse = HookRuntime.remoteBoolean(MaskPrefs.KEY_PARALLAX_REVERSE) ?: DEFAULT_REVERSE,
+            foldSlot = HookRuntime.remoteString(MaskPrefs.KEY_FOLD_PARALLAX_SLOT).orEmpty()
+                .ifEmpty {
+                    if (HookRuntime.remoteBoolean(MaskPrefs.KEY_FOLD_PARALLAX_INNER_HOME) == true) {
+                        "inner_home"
+                    } else {
+                        ""
+                    }
+                },
         )
     }
 
@@ -1359,35 +1507,88 @@ internal object ParallaxBg {
     }
 
     /** 保证 [applyState] 在主线程执行（已在主线程就直接跑）。 */
-    private fun postApply(context: Context, config: ParallaxConfig?, reason: String) {
+    private fun postApply(
+        context: Context,
+        config: ParallaxConfig?,
+        reason: String,
+        routerGen: Long = -1L,
+    ) {
+        val run = {
+            if (routerGen < 0 || routerGen == foldRouterGen) {
+                runCatching { applyState(context, config, reason) }
+            }
+        }
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            runCatching { applyState(context, config, reason) }
+            run()
         } else {
-            mainHandler.post { runCatching { applyState(context, config, reason) } }
+            mainHandler.post(run)
         }
     }
 
     /** **主线程**上的实际应用：按配置决定「显示背景层 + 位移」或「移除背景层 + 复位位移」。 */
     private fun applyState(context: Context, config: ParallaxConfig?, reason: String) {
         val active = config?.active == true
+        val slot = config?.foldSlot.orEmpty()
+        val fold = slot.isNotEmpty()
+        val foldHome = slot.endsWith("_home")
+        val foldLock = slot.endsWith("_lock")
+        val scopeMatch = scopeMatchesDisplay(slot)
         if (active) {
-            // v21a：锚点 = 背景层槽（仍在树里、空着）或主体任一 → 向上找窗口根 → 搬家插入。
-            // v22：宿主按当前模式取——树内（槽本身）或整窗（窗口根）；槽拿不到时降级整窗（标记随实际落位）。
-            val anchor = resolveBgLayer(context) ?: subjectView(context)
-            if (anchor == null) {
-                logOnce("no-layer", "没找到搬家锚点（$ID_BG_LAYER / $ID_DEDUCTED）—— 等它下次入窗自愈")
-                return
+            if (foldHome) {
+                // 折叠桌面槽（2026-12-09, 0xav10086）：视差只接管对应屏幕的桌面。
+                // 锁屏保持四壁纸静态图 —— 移除可能残留的锁屏背景层、复位主体并断开引用。
+                removeBackdrop(context)
+                resetSubjectShift(context)
+                subjectRef = null
+                // 预载视差背景（桌面层用；没有自定义背景时保持 null → 系统静态图兜底）。
+                ensureDesktopBgLoaded(context, slot, config.revision)
+                HookRuntime.log(
+                    "视差壁纸效果：折叠槽位模式（$slot，桌面，scopeMatch=$scopeMatch，$reason）",
+                )
+            } else if (foldLock) {
+                // 折叠锁屏槽：只在对应屏幕插 keyguard 背景层；桌面层完全不建。
+                if (scopeMatch) {
+                    val anchor = resolveBgLayer(context) ?: subjectView(context)
+                    if (anchor == null) {
+                        logOnce("no-layer", "没找到搬家锚点（$ID_BG_LAYER / $ID_DEDUCTED）—— 等它下次入窗自愈")
+                    } else {
+                        val treeSlot = if (treeAnchored) resolveBgLayer(context) else null
+                        val view = insertIfNeeded(anchor, treeSlot)
+                        reconcileLayerGate("状态应用", animate = false)
+                        reconcileAnchorMode("状态应用")
+                        reconcileContentVisibility("状态应用")
+                        applyImageAsync(context, view, config.revision, slot)
+                        syncParallax(context)
+                    }
+                } else {
+                    removeBackdrop(context)
+                    resetSubjectShift(context)
+                }
+                // 锁屏槽位不建桌面层。
+                runCatching { ParallaxSubjectLayer.destroy() }
+                ParallaxWallpaperWindow.hide()
+                HookRuntime.log(
+                    "视差壁纸效果：折叠槽位模式（$slot，锁屏，scopeMatch=$scopeMatch，$reason）",
+                )
+            } else {
+                // v21a：锚点 = 背景层槽（仍在树里、空着）或主体任一 → 向上找窗口根 → 搬家插入。
+                // v22：宿主按当前模式取——树内（槽本身）或整窗（窗口根）；槽拿不到时降级整窗（标记随实际落位）。
+                val anchor = resolveBgLayer(context) ?: subjectView(context)
+                if (anchor == null) {
+                    logOnce("no-layer", "没找到搬家锚点（$ID_BG_LAYER / $ID_DEDUCTED）—— 等它下次入窗自愈")
+                    return
+                }
+                val treeSlot = if (treeAnchored) resolveBgLayer(context) else null
+                val view = insertIfNeeded(anchor, treeSlot)
+                // v21a：闸门首态（不播动画——照当前信号直接就位）；再对账内容（与闸门后的可见性一致）。
+                reconcileLayerGate("状态应用", animate = false)
+                // v22：挂载点对账补一脚（亮屏稳定态下自愈/首插后会自动调度入树）。
+                reconcileAnchorMode("状态应用")
+                // v9：按当前可见性对齐"内容抑制"（如"解锁状态下开启替换"——层隐藏，不绘制任何内容）。
+                reconcileContentVisibility("状态应用")
+                applyImageAsync(context, view, config.revision, slot)
+                syncParallax(context)
             }
-            val treeSlot = if (treeAnchored) resolveBgLayer(context) else null
-            val view = insertIfNeeded(anchor, treeSlot)
-            // v21a：闸门首态（不播动画——照当前信号直接就位）；再对账内容（与闸门后的可见性一致）。
-            reconcileLayerGate("状态应用", animate = false)
-            // v22：挂载点对账补一脚（亮屏稳定态下自愈/首插后会自动调度入树）。
-            reconcileAnchorMode("状态应用")
-            // v9：按当前可见性对齐"内容抑制"（如"解锁状态下开启替换"——层隐藏，不绘制任何内容）。
-            reconcileContentVisibility("状态应用")
-            applyImageAsync(context, view, config.revision)
-            syncParallax(context)
             sensorDesired = true
             hookForegroundGate()
             // 在别的 app 里开启/回到前台（2026-12-01）：先不注册，回桌面或锁屏时闸门会把它拉起来。
@@ -1399,7 +1600,22 @@ internal object ParallaxBg {
             // 玻璃包含实验：系统启动时视差可能还没开（闸门拒翻），现在真跑起来了 → 补翻一遍。
             retryDeniedContainBelow()
             // 视图重建（SystemUI 重启 / 配置变化）后把系统当前的连续模糊比例补上，别丢状态。
-            applyBlurToBackdrop(lastBlurRatio)
+            if (!foldHome) applyBlurToBackdrop(lastBlurRatio)
+            // 折叠桌面槽没有锁屏背景 View；直接跑一帧让桌面层按当前显示尺寸建/撤。
+            if (foldHome) {
+                if (scopeMatch) {
+                    applyParallax()
+                } else {
+                    runCatching { ParallaxSubjectLayer.destroy() }
+                    ParallaxWallpaperWindow.hide()
+                    if (!desktopResetDone) {
+                        desktopResetDone = true
+                        desktopLoader?.let {
+                            runCatching { ParallaxDesktopLeash.reset(it, 0, 0) }
+                        }
+                    }
+                }
+            }
             if (lastShownLogged != true) {
                 lastShownLogged = true
                 HookRuntime.log("视差壁纸效果：显示（$reason）")
@@ -1407,6 +1623,13 @@ internal object ParallaxBg {
         } else {
             removeBackdrop(context)
             resetSubjectShift(context)
+            // 桌面层也要一起撤（折叠槽位关闭 / 普通视差关闭都走这里）。
+            runCatching { ParallaxSubjectLayer.destroy() }
+            ParallaxWallpaperWindow.hide()
+            if (!desktopResetDone) {
+                desktopResetDone = true
+                desktopLoader?.let { runCatching { ParallaxDesktopLeash.reset(it, 0, 0) } }
+            }
             sensorDesired = false
             stopSensor()
             if (lastShownLogged != false) {
@@ -1572,8 +1795,27 @@ internal object ParallaxBg {
     @Volatile
     private var imageRevision = -1L
 
-    /** 解码互斥：入窗路径与指令路径可能同时触发（浪费一次解码事小，栈上打架事大）。 */
-    private val decoding = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** 这张缓存图对应的槽位（空 = 普通视差全局背景）。 */
+    @Volatile
+    private var imageSlot = ""
+
+    /** 解码互斥：单线程串行解码，后来的请求覆盖先前的（最新槽位优先）。 */
+    private data class ImageRequest(
+        val gen: Long,
+        val slot: String,
+        val revision: Long,
+        val view: ImageView,
+    )
+
+    private val imageLock = Any()
+
+    @Volatile
+    private var pendingImage: ImageRequest? = null
+
+    @Volatile
+    private var imageGen = 0L
+
+    private var imageWorkerRunning = false
 
     /**
      * 显示背景图（**异步解码**）。
@@ -1585,36 +1827,55 @@ internal object ParallaxBg {
      * 解码采样到屏幕长边 ×1.1（给 1.04 放大留一点锐度余量；采样只压到**不低于**它，见 [sampleSize]）；
      * `revision` 变了才重新解码（用户换图后 App 会 bumpRevision）。
      */
-    private fun applyImageAsync(context: Context, view: View?, revision: Long) {
+    private fun applyImageAsync(context: Context, view: View?, revision: Long, slot: String) {
         if (view !is ImageView) return
         val cached = imageBitmap
-        if (cached != null && revision == imageRevision) {
+        if (cached != null && revision == imageRevision && slot == imageSlot) {
             if (view.drawable == null) {
                 view.setImageBitmap(cached)
                 enableBitmapFilter(view)
             }
             return
         }
-        if (!decoding.compareAndSet(false, true)) return
-        val app = context.applicationContext ?: run { decoding.set(false); return }
+        val app = context.applicationContext ?: return
+        val request = ImageRequest(++imageGen, slot, revision, view)
+        pendingImage = request
+        synchronized(imageLock) {
+            if (imageWorkerRunning) return
+            imageWorkerRunning = true
+        }
         val worker = Thread {
-            try {
-                val bitmap = decodeBackdrop(app, targetEdge(app))
+            while (true) {
+                val req = synchronized(imageLock) {
+                    val next = pendingImage
+                    if (next == null) {
+                        imageWorkerRunning = false
+                        return@Thread
+                    }
+                    pendingImage = null
+                    next
+                }
+                val bitmap = decodeBackdrop(app, targetEdge(app), req.slot)
                 if (bitmap == null) {
                     logOnce("decode-fail", "背景图解码失败（provider 读不到流？）")
-                    return@Thread
+                    continue
                 }
+                // 解码期间槽位又变了：这张作废，直接去取最新请求。
+                if (req.gen != imageGen) continue
                 imageBitmap = bitmap
-                imageRevision = revision
+                imageRevision = req.revision
+                imageSlot = req.slot
                 runCatching {
-                    view.post {
-                        view.setImageBitmap(bitmap)
-                        enableBitmapFilter(view)
+                    req.view.post {
+                        if (req.gen != imageGen) return@post
+                        req.view.setImageBitmap(bitmap)
+                        enableBitmapFilter(req.view)
                     }
                 }
-                HookRuntime.log("视差壁纸效果：背景图已加载（${bitmap.width}×${bitmap.height}，revision=$revision）")
-            } finally {
-                decoding.set(false)
+                HookRuntime.log(
+                    "视差壁纸效果：背景图已加载（${bitmap.width}×${bitmap.height}，revision=${req.revision}，" +
+                        "slot=${req.slot.ifEmpty { "全局" }}）",
+                )
             }
         }
         worker.isDaemon = true
@@ -1626,9 +1887,13 @@ internal object ParallaxBg {
         runCatching { (view.drawable as? BitmapDrawable)?.setFilterBitmap(true) }
     }
 
-    private fun decodeBackdrop(context: Context, targetEdge: Int): Bitmap? {
+    private fun decodeBackdrop(context: Context, targetEdge: Int, slot: String = ""): Bitmap? {
         return runCatching {
-            val uri = Uri.parse("content://${MaskProvider.AUTHORITY}/${MaskProvider.PARALLAX_SEGMENT}")
+            val path = buildString {
+                append("content://${MaskProvider.AUTHORITY}/${MaskProvider.PARALLAX_SEGMENT}")
+                if (slot.isNotEmpty()) append('/').append(slot)
+            }
+            val uri = Uri.parse(path)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             val hasBounds = context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
                 BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, bounds)
@@ -1642,7 +1907,14 @@ internal object ParallaxBg {
             context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
                 BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, options)
             }
-        }.getOrNull()
+        }.getOrNull().also { bmp ->
+            if (bmp != null) {
+                HookRuntime.log(
+                    "视差背景解码：${bmp.width}x${bmp.height} slot=${slot.ifEmpty { "全局" }} " +
+                        "p10=#${Integer.toHexString(bmp.getPixel(10, 10))}",
+                )
+            }
+        }
     }
 
     /** 解码目标：屏幕长边 ×1.1。 */
@@ -2195,6 +2467,8 @@ internal object ParallaxBg {
     private fun applyParallax() {
         // 「参数调整」5 参数（2026-10-13）：从 config 快照实时取（缺失回落默认值）。
         val params = liveParams()
+        val fold = params.foldEnabled
+        val foldHome = params.foldHome
         // v16（方案 2）：陀螺贡献**解耦显示** —— 绕轴转角（[yawTilt]，只受陀螺链一级低通）与重力倾角
         // 在"SIGN_X 之前"的同一坐标系相加后统一夹取；它不再借道 tiltX 的第二级低通
         //（原级联 ~120ms → 现在只剩陀螺自身 ~50ms）。
@@ -2205,36 +2479,46 @@ internal object ParallaxBg {
         // 默认关 → 背景取反 → **主体与背景反方向**（此前的默认行为）；开关打开 → 同方向。
         val bx = if (params.reverse) sx else -sx
         val by = if (params.reverse) sy else -sy
-        backdropRef?.get()?.takeIf { it.isAttachedToWindow }?.let { bg ->
-            // 背景放大随参数实时校正（倍率滑块走这里生效；副本重绘由签名变化触发）。
-            if (bg.scaleX != params.bgScale) bg.scaleX = params.bgScale
-            if (bg.scaleY != params.bgScale) bg.scaleY = params.bgScale
-            val tx = bx * params.bgAmp
-            val ty = by * params.bgAmp
-            if (bg.translationX != tx) bg.translationX = tx
-            if (bg.translationY != ty) bg.translationY = ty
-        }
-        subjectRef?.get()?.takeIf { it.isAttachedToWindow }?.let { subject ->
-            val tx = sx * params.subjectAmp
-            val ty = sy * params.subjectAmp
-            if (subject.translationX != tx) subject.translationX = tx
-            if (subject.translationY != ty) subject.translationY = ty
-            // 常驻放大（默认 pivot=视图中心；两者都是全屏层，等于绕屏幕中心放大）。
-            // 与背景倍数可不同——副本补偿按各自矩阵算，比例差也逐位对齐。
-            if (subject.scaleX != params.subjectScale) subject.scaleX = params.subjectScale
-            if (subject.scaleY != params.subjectScale) subject.scaleY = params.subjectScale
-            // 记下"我们动过它"——[resetSubjectShift] 只在这之后才允许写回，否则会覆盖
-            // 系统自己在 AOD 下设置的 0.95 缩放（2026-11-05）。
-            subjectShiftApplied = true
+        // 折叠桌面槽：锁屏保持四壁纸静态图，不能动系统锁屏的背景/主体 View；
+        // 锁屏槽则相反 —— 只动 keyguard 背景/主体，不建桌面层。
+        if (!foldHome) {
+            backdropRef?.get()?.takeIf { it.isAttachedToWindow }?.let { bg ->
+                // 背景放大随参数实时校正（倍率滑块走这里生效；副本重绘由签名变化触发）。
+                if (bg.scaleX != params.bgScale) bg.scaleX = params.bgScale
+                if (bg.scaleY != params.bgScale) bg.scaleY = params.bgScale
+                val tx = bx * params.bgAmp
+                val ty = by * params.bgAmp
+                if (bg.translationX != tx) bg.translationX = tx
+                if (bg.translationY != ty) bg.translationY = ty
+            }
+            subjectRef?.get()?.takeIf { it.isAttachedToWindow }?.let { subject ->
+                val tx = sx * params.subjectAmp
+                val ty = sy * params.subjectAmp
+                if (subject.translationX != tx) subject.translationX = tx
+                if (subject.translationY != ty) subject.translationY = ty
+                // 常驻放大（默认 pivot=视图中心；两者都是全屏层，等于绕屏幕中心放大）。
+                // 与背景倍数可不同——副本补偿按各自矩阵算，比例差也逐位对齐。
+                if (subject.scaleX != params.subjectScale) subject.scaleX = params.subjectScale
+                if (subject.scaleY != params.subjectScale) subject.scaleY = params.subjectScale
+                // 记下"我们动过它"——[resetSubjectShift] 只在这之后才允许写回，否则会覆盖
+                // 系统自己在 AOD 下设置的 0.95 缩放（2026-11-05）。
+                subjectShiftApplied = true
+            }
         }
         // 桌面主体层（v1.3.29）：锁屏那层主体是系统自己的景深 View，桌面没有；
         // 这里用 TYPE_WALLPAPER 窗口补一层，参数与锁屏完全同一套（sx/sy 不取反）。
+        // 折叠槽位：桌面槽只在对应屏幕的桌面显示；锁屏槽不显示这个窗口。
         runCatching {
-            backdropRef?.get()?.context?.applicationContext?.let { ctx ->
-                ParallaxWallpaperWindow.ensure(ctx)
+            // 折叠槽位只做背景视差：crop_subject 是全局文件，可能不属于当前槽位，
+            // 不建 TYPE_WALLPAPER 主体窗口，避免旧主体叠到四壁纸上（2026-12-10）。
+            val showWindow = !fold
+            if (showWindow) {
+                val ctx = backdropRef?.get()?.context?.applicationContext
+                    ?: HookRuntime.appContext()
+                ctx?.let { ParallaxWallpaperWindow.ensure(it) }
             }
             ParallaxWallpaperWindow.update(
-                onDesk = lastStatusBarState == STATE_SHADE,
+                onDesk = lastStatusBarState == STATE_SHADE && showWindow,
                 tiltX = sx,
                 tiltY = sy,
                 subjectScale = params.subjectScale,
@@ -2243,7 +2527,7 @@ internal object ParallaxBg {
         }
         // 【校准诊断 2026-10-21】锁屏那两层的**真实尺寸与变换**——桌面两层要对齐它们，
         // 只能以实测尺寸为准（锁屏主体是系统景深 View，不一定是屏宽高）。
-        if (coverDbgTick2++ % 60 == 0) {
+        if (!foldHome && coverDbgTick2++ % 60 == 0) {
             val bgV = backdropRef?.get()
             val subV = subjectRef?.get()
             HookRuntime.log(
@@ -2254,7 +2538,7 @@ internal object ParallaxBg {
             )
         }
         // 主体副本跟随（v8）：背景或主体"位置 / 缩放"变化时，重绘背景层（让副本逐帧跟上）。
-        if (effectiveCopyEnabled()) {
+        if (!foldHome && effectiveCopyEnabled()) {
             val bgView = backdropRef?.get()
             if (bgView != null) {
                 val sig = subjectCopySignature(bgView)
@@ -2274,7 +2558,7 @@ internal object ParallaxBg {
             }
         }
         // 诊断探针（v7）：低频记录背景层处境（解锁 / 下拉通知中心时的问题定位用）。
-        if (++probeTick >= PROBE_INTERVAL_FRAMES) {
+        if (!foldHome && ++probeTick >= PROBE_INTERVAL_FRAMES) {
             probeTick = 0
             probeLayerState()
         }
@@ -2322,7 +2606,30 @@ internal object ParallaxBg {
 
     /** 桌面态的背景图（锁屏那份缓存可能没加载过，这里单独存一份）。 */
     private var desktopBgBitmap: Bitmap? = null
+
+    /** 桌面背景缓存对应的槽位（空 = 全局背景），换槽必须重新解码。 */
+    private var desktopBgSlot = ""
+
+    /** 桌面背景缓存对应的配置 revision；换壁纸后必须重新解码。 */
+    private var desktopBgRevision = -1L
     private var desktopBgLoading = false
+    private var desktopBgLoadingSlot = ""
+
+    /**
+     * 取当前槽位可用的背景图（2026-12-10, 0xav10086）。
+     *
+     * 四壁纸每个槽位有自己的静态图，所以缓存必须按槽位命中：锁屏缓存的
+     * `outer_lock` 背景不能被桌面 `outer_home` 复用；槽位未就绪返回 null，
+     * 上层保持系统静态壁纸，避免显示另一张图。
+     */
+    private fun backdropForSlot(slot: String, revision: Long = -1L): Bitmap? {
+        if (slot.isEmpty()) return imageBitmap ?: desktopBgBitmap
+        if (imageSlot == slot && (revision < 0 || imageRevision == revision)) return imageBitmap
+        if (desktopBgSlot == slot && (revision < 0 || desktopBgRevision == revision)) {
+            return desktopBgBitmap
+        }
+        return null
+    }
 
     /** 上一次打印过的 sx（变化 > 0.2 才再打，避免刷屏又能看到真实倾角）。 */
     private var lastSxLogged = 0f
@@ -2338,7 +2645,13 @@ internal object ParallaxBg {
      *
      * 读 prefs 而不是系统属性：root 写属性失败是静默的，会让开关完全没反应。
      */
-    private fun desktopCoverEnabled(): Boolean {
+    private fun desktopCoverEnabled(fold: Boolean = false): Boolean {
+        // 槽位化 v1（2026-12-09, 0xav10086）：折叠模式下桌面层由槽位分配强制启用，
+        // 与「视差效果覆盖桌面」选项解耦；但仍要求视差总开关为开。
+        if (fold) {
+            val total = commandOn ?: config?.active
+            return total == true
+        }
         val now = SystemClock.elapsedRealtime()
         if (now - coverFlagAt < 500L) return coverFlag
         coverFlagAt = now
@@ -2370,6 +2683,72 @@ internal object ParallaxBg {
         }.getOrNull()
     }
 
+    // ---------------------------------------------------------------- 折叠槽位 v1（2026-12-09, 0xav10086）
+
+    /** 当前默认显示是否内屏（展开态）。折叠态 display 0 = 外屏 1080。 */
+    private fun onInnerDisplay(): Boolean =
+        foldDisplayMetrics().widthPixels >= INNER_WIDTH_LIMIT
+
+    /** 折叠槽位与当前显示是否匹配（空槽位视为匹配）。 */
+    private fun scopeMatchesDisplay(slot: String): Boolean {
+        if (slot.isEmpty()) return true
+        return if (slot.startsWith("inner_")) onInnerDisplay() else !onInnerDisplay()
+    }
+
+    /**
+     * 实时显示尺寸。
+     *
+     * 为什么不用 `Resources.getSystem().displayMetrics`：折叠/展开时 display 0 会在
+     * 1080×2520 与 1916×2160 之间切换，`Resources.getSystem()` 的缓存不保证同帧刷新；
+     * `Display#getRealMetrics` 直接问 DisplayManager，拿到的是当前模式。
+     */
+    private fun foldDisplayMetrics(): android.util.DisplayMetrics {
+        val ctx = HookRuntime.appContext()
+        if (ctx != null) {
+            runCatching {
+                val dm = ctx.getSystemService(android.hardware.display.DisplayManager::class.java)
+                val display = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+                if (display != null) {
+                    val metrics = android.util.DisplayMetrics()
+                    @Suppress("DEPRECATION")
+                    display.getRealMetrics(metrics)
+                    if (metrics.widthPixels > 0 && metrics.heightPixels > 0) return metrics
+                }
+            }
+        }
+        return android.content.res.Resources.getSystem().displayMetrics
+    }
+
+    /**
+     * 折叠槽位 v1：预载视差背景。
+     *
+     * 折叠模式下锁屏背景 View 不存在，[applyImageAsync] 没有落点；桌面层第一次绘制
+     * 前在这里异步解码一份，避免解锁瞬间先看到静态图再跳成视差背景。
+     */
+    private fun ensureDesktopBgLoaded(context: Context, slot: String, revision: Long) {
+        if (backdropForSlot(slot, revision) != null) return
+        if (desktopBgLoading && desktopBgLoadingSlot == slot) return
+        val app = context.applicationContext ?: return
+        desktopBgLoading = true
+        desktopBgLoadingSlot = slot
+        Thread {
+            val bmp = runCatching { decodeBackdrop(app, targetEdge(app), slot) }.getOrNull()
+            if (bmp != null) {
+                desktopBgBitmap = bmp
+                desktopBgSlot = slot
+                desktopBgRevision = revision
+                HookRuntime.log(
+                    "PDSK 折叠槽位背景已预载（${bmp.width}x${bmp.height}，" +
+                        "slot=${slot.ifEmpty { "全局" }}，revision=$revision）",
+                )
+            }
+            if (desktopBgLoadingSlot == slot) {
+                desktopBgLoading = false
+                desktopBgLoadingSlot = ""
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
     /** 只在桌面（SHADE）且开关打开时接管；锁屏/上拉期间完全不动。 */
     private fun applyDesktopLeash(
         params: ParallaxConfig,
@@ -2378,7 +2757,33 @@ internal object ParallaxBg {
         bx: Float,
         by: Float,
     ) {
-        if (!desktopCoverEnabled()) {
+        val fold = params.foldEnabled
+        val foldHome = params.foldHome
+        // 槽位化 v1.1：桌面层只属于**桌面槽**，且只在对应屏幕（内/外）上建立。
+        // 锁屏槽不建桌面层；显示不匹配时必须彻底撤层。
+        if (fold && !foldHome) {
+            ParallaxSubjectLayer.destroy()
+            ParallaxWallpaperWindow.hide()
+            if (!desktopResetDone) {
+                desktopResetDone = true
+                desktopLoader?.let {
+                    runCatching { ParallaxDesktopLeash.reset(it, 0, 0) }
+                }
+            }
+            return
+        }
+        if (foldHome && !scopeMatchesDisplay(params.foldSlot)) {
+            ParallaxSubjectLayer.destroy()
+            ParallaxWallpaperWindow.hide()
+            if (!desktopResetDone) {
+                desktopResetDone = true
+                desktopLoader?.let {
+                    runCatching { ParallaxDesktopLeash.reset(it, 0, 0) }
+                }
+            }
+            return
+        }
+        if (!desktopCoverEnabled(foldHome)) {
             // 开关关掉：销毁两层，并把壁纸层复位。
             // **必须只做一次**：`reset()` 内部要反射拿 leash + 下发 setMatrix + apply，
             // 每帧跑等于以 50Hz 跟系统抢壁纸层的控制权 —— 多任务壁纸视图会被撕成抽搐。
@@ -2403,18 +2808,23 @@ internal object ParallaxBg {
             // 会露出 1~2 帧系统壁纸。锁屏时壁纸 token 是 `flags:1` 隐藏的，
             // 我们的层挂在它下面天然不可见，**预建完全无副作用**，解锁时直接可用。
             if ((lastStatusBarState == STATE_KEYGUARD || lastStatusBarState == STATE_SHADE_LOCKED) &&
-                desktopCoverEnabled()
+                desktopCoverEnabled(foldHome)
             ) {
                 val loader0 = desktopLoader
                 if (loader0 != null) {
-                    val dm0 = android.content.res.Resources.getSystem().displayMetrics
-                    val bmp0 = imageBitmap ?: desktopBgBitmap
+                    val dm0 = if (foldHome) {
+                        foldDisplayMetrics()
+                    } else {
+                        android.content.res.Resources.getSystem().displayMetrics
+                    }
+                    val bmp0 = backdropForSlot(params.foldSlot, params.revision)
                     if (bmp0 != null &&
                         ParallaxDesktopLeash.ensure(
                             loader0,
                             dm0.widthPixels,
                             dm0.heightPixels,
                             bmp0,
+                            withSubject = !foldHome,
                         )
                     ) {
                         if (!ParallaxSubjectLayer.hasBackground()) {
@@ -2426,8 +2836,9 @@ internal object ParallaxBg {
                         // 层就带着这个**错的位置**露出来，1~2 帧后才被 redraw 纠正 ——
                         // 用户看到的就是"没来得及反应的几帧"。
                         // 锁屏时层本身不可见（父层 `flags:1`），提前摆好零副作用。
-                        val bgV = backdropRef?.get()
-                        val sjV = subjectRef?.get()
+                        // 折叠槽位 v1：锁屏层不参与（锁屏保持静态图），只按默认参数预摆桌面层。
+                        val bgV = if (foldHome) null else backdropRef?.get()
+                        val sjV = if (foldHome) null else subjectRef?.get()
                         val sjPvY0 = if (!subjPivotYCached.isNaN()) {
                             subjPivotYCached
                         } else {
@@ -2485,30 +2896,48 @@ internal object ParallaxBg {
             return
         }
         val loader = desktopLoader ?: return
-        val dm = android.content.res.Resources.getSystem().displayMetrics
-        // 桌面态锁屏层不在，`imageBitmap`（锁屏背景那份缓存）可能从没加载过。
-        // 这时后台从 provider 读一次 `parallax_bg.png` 补上（IO，不能在主线程做）。
-        if (imageBitmap == null && desktopBgBitmap == null && !desktopBgLoading) {
+        val dm = if (foldHome) {
+            foldDisplayMetrics()
+        } else {
+            android.content.res.Resources.getSystem().displayMetrics
+        }
+        // 桌面态锁屏层不在，缓存可能从没加载过。按当前槽位补一次；
+        // 槽位自己的渲染图不存在时 decode 返回 null，保持系统静态壁纸（不回落到别的槽）。
+        if (backdropForSlot(params.foldSlot, params.revision) == null && !desktopBgLoading) {
             desktopBgLoading = true
+            desktopBgLoadingSlot = params.foldSlot
+            val slot = params.foldSlot
+            val revision = params.revision
             val ctx = HookRuntime.appContext()
             Thread {
-                val bmp = ctx?.let { runCatching { decodeBackdrop(it, targetEdge(it)) }.getOrNull() }
+                val bmp = ctx?.let {
+                    runCatching { decodeBackdrop(it, targetEdge(it), slot) }.getOrNull()
+                }
                 if (bmp != null) {
                     desktopBgBitmap = bmp
-                    HookRuntime.log("PDSK 桌面背景已加载（${bmp.width}x${bmp.height}）")
+                    desktopBgSlot = slot
+                    desktopBgRevision = revision
+                    HookRuntime.log(
+                        "PDSK 桌面背景已加载（${bmp.width}x${bmp.height}，" +
+                            "slot=${slot.ifEmpty { "全局" }}，revision=$revision）",
+                    )
                 }
-                desktopBgLoading = false
+                if (desktopBgLoadingSlot == slot) {
+                    desktopBgLoading = false
+                    desktopBgLoadingSlot = ""
+                }
             }.apply { isDaemon = true }.start()
         }
-        val bgBmp = imageBitmap ?: desktopBgBitmap
-        if (!ParallaxDesktopLeash.ensure(loader, dm.widthPixels, dm.heightPixels, bgBmp)) return
+        val bgBmp = backdropForSlot(params.foldSlot, params.revision)
+        if (!ParallaxDesktopLeash.ensure(loader, dm.widthPixels, dm.heightPixels, bgBmp, withSubject = !foldHome)) return
         if (bgBmp != null && !ParallaxSubjectLayer.hasBackground()) {
             ParallaxSubjectLayer.setBackgroundBitmap(bgBmp)
         }
         // 两层各自按锁屏那套 View 变换重画：dst 矩形 = centerCrop 视口按 scale（绕各自 pivot）
         // 放大后平移 —— 与锁屏 `ImageView` 的 scaleX/scaleY + translationX/Y 完全同义。
         // 主体 pivot 用锁屏实测值 (600,1068)≈屏高 40%，背景用屏幕中心 (600,1335)。
-        val subjView = subjectRef?.get()
+        // 折叠槽位 v1：锁屏层不参与，fold 下不读它的实时变换（否则桌面主体会跟着锁屏动）。
+        val subjView = if (foldHome) null else subjectRef?.get()
         if (subjView != null && subjView.pivotY > 0f) subjPivotYCached = subjView.pivotY
         val subjPivotY =
             if (!subjPivotYCached.isNaN()) subjPivotYCached else dm.heightPixels * 0.4f
@@ -2518,7 +2947,7 @@ internal object ParallaxBg {
         // translationX/scaleX/pivot**，桌面层就从锁屏当前的位置继续，做到零跳变。
         // 锁屏视图不可见后（`isAttachedToWindow` 变 false）自动切回传感器值 ——
         // 边界由系统自己画，不需要计时器。
-        val bgView = backdropRef?.get()
+        val bgView = if (foldHome) null else backdropRef?.get()
         val mirror = bgView != null && bgView.isAttachedToWindow &&
             bgView.visibility == android.view.View.VISIBLE
         var bgTx = bx * params.bgAmp

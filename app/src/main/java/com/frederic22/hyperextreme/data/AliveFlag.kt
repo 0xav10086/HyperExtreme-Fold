@@ -48,6 +48,12 @@ object AliveFlag {
     const val PROP_RENDERING = "debug.hyperextreme.alive_rendering"
 
     /**
+     * 折叠槽位 Alive 的屏幕作用域（2026-12-10, 0xav10086）：
+     * `-1` = 普通 Alive；`0` = 仅内屏；`1` = 仅外屏。
+     */
+    const val PROP_FOLD_DISPLAY = "debug.hyperextreme.alive_fold_display"
+
+    /**
      * 当前这张卡**有没有锁屏景深主体**（1 = 有）。
      *
      * `SpatialForegroundHider` 靠它决定怎么处理 `keyguard_foreground_layer`：
@@ -64,13 +70,15 @@ object AliveFlag {
         depth: Boolean = false,
         style: Int = AliveStore.STYLE_QIHANG,
         ver: String = "",
+        foldDisplay: Int = -1,
     ) {
         val script = "setprop $PROP_ACTIVE ${if (active) 1 else 0}; " +
             "setprop $PROP_KEY ${key.orEmpty()}; " +
             "setprop $PROP_SCOPE $scope; " +
             "setprop $PROP_DEPTH ${if (active && depth) 1 else 0}; " +
             "setprop $PROP_STYLE ${if (active) style else 0}; " +
-            "setprop $PROP_VER ${if (active) ver else ""}"
+            "setprop $PROP_VER ${if (active) ver else ""}; " +
+            "setprop $PROP_FOLD_DISPLAY ${foldDisplay.coerceIn(-1, 1)}"
         Thread {
             val r = runCatching { RootShell.run(script) }.getOrNull()
             if (r == null || !r.ok) {

@@ -20,7 +20,7 @@ import com.frederic22.hyperextreme.data.MaskProvider
  */
 internal object ScreenFlash {
 
-    const val ACTION = "com.frederic22.hyperextreme.action.FLASH"
+    const val ACTION = "io.github.bemlyav86happy.hyperextreme.fold.action.FLASH" // MODIFIED(2026-12-08, 0xav10086) 跟随 applicationId
     const val EXTRA_TOKEN = "token"
 
     @Volatile

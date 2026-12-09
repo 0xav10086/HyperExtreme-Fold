@@ -26,3 +26,10 @@ mc_sync*.db
 # 它是运行必需资源，不进去别人 clone 下来跑不起来。GitHub 单文件上限 100MB，26MB 没问题。
 # 以后换模型注意：每次替换都会在历史里留一份 26MB，仓库会线性膨胀 ——
 # 真要频繁换，改用 Git LFS 或把模型挂到 Release 让用户下载。
+
+# fork 分发（2026-12-08, 0xav10086）：APK 不入库，只走 GitHub Release 资产
+*.apk
+*.idsig
+
+# 本机构建环境记录（2026-12-08, 0xav10086）：仅本机存在，不进入公开仓库
+LOCAL_BUILD_ENV.md

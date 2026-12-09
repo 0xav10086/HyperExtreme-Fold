@@ -63,7 +63,7 @@ import kotlin.math.roundToInt
  */
 internal object RasterRenderer {
 
-    private const val AUTHORITY = "com.frederic22.hyperextreme.provider"
+    private const val AUTHORITY = "io.github.bemlyav86happy.hyperextreme.fold.provider" // MODIFIED(2026-12-08, 0xav10086) 跟随 applicationId
 
     /**
      * AGSL 主体层的 `ImageReader` 槽数（2026-11-29）。
@@ -582,7 +582,7 @@ internal object RasterRenderer {
     private fun startInternal(ctx: Context, key: String, scope: Int) {
         val t0 = SystemClock.elapsedRealtime()
         appCtx = ctx
-        val dm = android.content.res.Resources.getSystem().displayMetrics
+        val dm = HookRuntime.displayMetrics()
         screenW = dm.widthPixels
         screenH = dm.heightPixels
 

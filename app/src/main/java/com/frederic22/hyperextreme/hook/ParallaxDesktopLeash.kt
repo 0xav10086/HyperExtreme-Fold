@@ -186,6 +186,7 @@ internal object ParallaxDesktopLeash {
         screenW: Int,
         screenH: Int,
         bgBitmap: android.graphics.Bitmap? = null,
+        withSubject: Boolean = true,
     ): Boolean {
         if (!ensureApi(loader)) {
             if (!logged) {
@@ -193,6 +194,13 @@ internal object ParallaxDesktopLeash {
                 log("API 不可用（getWallpaperByShowWhenLocked / Transaction.setMatrix）")
             }
             return false
+        }
+        // 主体模式变了（普通视差 ⇄ 折叠槽位）→ 重建，避免旧主体层残留。
+        if (ParallaxSubjectLayer.isAttached() &&
+            ParallaxSubjectLayer.subjectEnabled() != withSubject
+        ) {
+            log("主体模式变化（${ParallaxSubjectLayer.subjectEnabled()} → $withSubject）—— 重建层")
+            ParallaxSubjectLayer.destroy()
         }
         // 已挂载时，父层检查节流到 1s 一次 —— `currentLeash()` 走
         // `getWallpaperByShowWhenLocked` 是 **binder 调用**，每帧跑（50Hz）纯属浪费。
@@ -228,10 +236,13 @@ internal object ParallaxDesktopLeash {
                 ParallaxSubjectLayer.destroy()
             }
             if (!ParallaxSubjectLayer.isAttached()) {
-                ParallaxSubjectLayer.attach(loader, sc, sw, sh, bgBitmap)
+                ParallaxSubjectLayer.attach(loader, sc, sw, sh, bgBitmap, withSubject)
                 // 只在建层这一下复位壁纸层，之后**不再碰**它的 matrix。
                 resetToIdentity(sc)
-                log("已接管（surface=${sw}x$sh，屏幕=${screenW}x$screenH，壁纸层复位为单位矩阵）")
+                log(
+                    "已接管（surface=${sw}x$sh，屏幕=${screenW}x$screenH，" +
+                        "主体=${if (withSubject) "开" else "关"}，壁纸层复位为单位矩阵）",
+                )
             }
             true
         }.getOrElse {

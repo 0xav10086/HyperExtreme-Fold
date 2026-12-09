@@ -367,7 +367,7 @@ internal fun HomeTab(
                 colors = CardDefaults.defaultColors(Color.Transparent, MiuixTheme.colorScheme.onSurface),
                 insideMargin = PaddingValues(0.dp),
             ) {
-                LinkRow(title = "通过捐赠支持开发者", summary = null) {
+                LinkRow(title = "支持上游作者（爱发电）", summary = null) {
                     openUrl(context, DonateUrl)
                 }
             }
@@ -449,6 +449,13 @@ internal fun FunctionHome(onOpen: (DetailPage) -> Unit) {
             packageName = MiuiWallpaperPackageName,
             title = "Alive壁纸",
             onClick = { onOpen(DetailPage.AliveWallpaper) },
+        )
+        // 「折叠屏四壁纸」（2026-12-08, 0xav10086）：内屏/外屏 × 锁屏/桌面四张独立静态壁纸。
+        // 与上面三条壁纸链互斥（同一时刻只允许一条生效）。
+        AppEntryCard(
+            packageName = MiuiWallpaperPackageName,
+            title = "折叠屏四壁纸",
+            onClick = { onOpen(DetailPage.FoldWallpaper) },
         )
         AppEntryCard(
             packageName = SystemUiPackageName,
@@ -596,6 +603,7 @@ private fun RunningWallpaperCard(
         WallpaperChain.SPATIAL -> DetailPage.SpatialWallpaper
         WallpaperChain.RASTER -> DetailPage.RasterWallpaper
         WallpaperChain.ALIVE -> DetailPage.AliveWallpaper
+        WallpaperChain.FOLD -> DetailPage.FoldWallpaper
     }
     val summary = when (current.chain) {
         WallpaperChain.SPATIAL, WallpaperChain.RASTER ->
@@ -736,6 +744,8 @@ internal fun MaskReplaceDetail(state: MaskUiState, onPick: () -> Unit) {
     // 用户 2026-11-07 要求"跟光栅页一样宽"，光栅页就是 0.45 × 5/6 = 0.375 屏宽。
     val buttonW: Dp = with(density) { (screen.width * CARD_WIDTH_RATIO * 5f / 6f).toDp() }
     val thumbCache = remember(ctx) { File(ctx.cacheDir, MaskProvider.LOCK_THUMB_NAME) }
+    // 折叠四壁纸启用时，当前锁屏壁纸由四壁纸锁屏槽决定；这里只读展示，并给一个跳转入口。
+    val foldActive = remember(ctx) { MaskPrefs(ctx).foldActive }
 
     // 只有一个槽：主体或遮罩，谁在就显示谁。
     val role = MaskRole.selectable.firstOrNull { state.sizes[it] != null }
@@ -764,6 +774,13 @@ internal fun MaskReplaceDetail(state: MaskUiState, onPick: () -> Unit) {
             .verticalScroll(rememberPageScroll())
             .padding(top = LocalTopBarHeight.current, bottom = 32.dp),
     ) {
+        Text(
+            text = "用自定义主体/遮罩替换锁屏景深的前景层；不会更换壁纸本身。" +
+                "基准图是当前锁屏槽（内屏锁屏 / 外屏锁屏）。",
+            style = MiuixTheme.textStyles.body2,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        )
         // 一、两张并排卡。所有按钮都先过 [MaskUiState.requireActivated]。
         Box(
             modifier = Modifier
@@ -799,7 +816,28 @@ internal fun MaskReplaceDetail(state: MaskUiState, onPick: () -> Unit) {
                             }
                         }
                     }
-                    LockCardTitle(text = "当前壁纸", width = cardW)
+                    LockCardTitle(text = "当前锁屏壁纸", width = cardW)
+                    Text(
+                        text = if (foldActive) {
+                            "来自折叠屏四壁纸的锁屏槽 · 点此更换"
+                        } else {
+                            "系统当前锁屏壁纸（只读）"
+                        },
+                        color = if (foldActive) {
+                            MiuixTheme.colorScheme.primary
+                        } else {
+                            MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        },
+                        style = MiuixTheme.textStyles.body2,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = foldActive) {
+                                MaskDetailActivity.start(ctx, DetailPage.FoldWallpaper)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
                 }
                 // 右：主体或遮罩。空态是加号卡（点它选图），有图时整张卡也是选图入口，
                 // 右上角挂删除钮 —— 视觉与交互全在 [PickCard] 里（与视差页共用同一份）。
@@ -868,6 +906,15 @@ internal fun MaskReplaceDetail(state: MaskUiState, onPick: () -> Unit) {
             insideMargin = PaddingValues(0.dp),
         ) {
             // 「替换前备份原文件」开关 2026-10-15 随备份/还原整组逻辑删除（用户要求"删干净"）。
+            // 锁屏遮罩替换的生效屏幕（2026-12-10, 0xav10086）：
+            // 主体/遮罩只替换选中屏幕；另一屏保留系统原图。
+            DropdownRow(
+                title = "生效屏幕",
+                options = listOf("内屏 + 外屏", "仅内屏", "仅外屏"),
+                selectedIndex = state.maskScope,
+                onSelect = { state.applyMaskScope(it) },
+                summary = "主体/遮罩只替换选中屏幕；另一屏保留系统原图",
+            )
             // 「替换后自动灭亮屏一次」（2026-10-04 用户要求）：
             // 灭亮屏从"固定行为"改成可选（注入改走 hook 后，刷新已经由切
             // `wallpaper_effect_type_2` 完成，灭亮屏只是"便于快速查看效果"）。
@@ -1644,15 +1691,19 @@ private val ForceToneOptionsShortcut =
 
 // ------------------------------------------------------------------ 关于
 
-// 开发者主页链接（酷安）2026-10-31 随「选择平台」弹窗搬去 `PlatformDialog.kt`
-//（见那里的 `DeveloperCoolapkUrl`）—— 开发者卡现在先弹窗、由弹窗分发到 Github / B 站 / 酷安。
+// 开发者卡现在先弹窗（PlatformDialog），由弹窗分发到本 fork 仓库。
+// MODIFIED(2026-12-08, 0xav10086)：开发者卡指向 0xav10086/HyperExtreme-Fold；
+// 上游作者信息单独保留在「上游：HyperExtreme / 22Frederic」credit 卡片。详见 MODIFICATIONS.md。
 
-/** 捐赠入口 —— 主页那张「通过捐赠支持开发者」卡点一下打开这个链接（2026-10-29）。 */
+/** 上游作者入口 —— 关于页「上游：HyperExtreme（22Frederic）」credit 卡片跳这里。 */
+private const val UpstreamGithubUrl = "https://github.com/22Frederic/HyperExtreme"
+
+/** 上游作者的捐赠入口 —— 关于页「支持上游作者（爱发电）」卡点一下打开这个链接（2026-10-29）。 */
 private const val DonateUrl = "https://afdian.com/a/Frederic22"
 
 /** 本项目自己的协议全文（AGPL-3.0）—— 关于页那张「本项目使用AGPL-3.0许可协议」卡跳这里（2026-11-24）。 */
 private const val ProjectLicenseUrl =
-    "https://github.com/22Frederic/HyperExtreme/blob/main/LICENSE"
+    "https://github.com/0xav10086/HyperExtreme-Fold/blob/main/LICENSE"
 
 /** 一条开源许可：[author] 与 [license] 会拼成"开发者 | 协议"，显示在名字下面。 */
 private data class OpenSourceEntry(
@@ -1906,7 +1957,7 @@ internal fun AboutTab(
 ) {
     val context = state.context
     val haptic = rememberClickHaptic()
-    // 「选择平台」弹窗的显隐（2026-10-31）：开发者卡不再直接跳酷安，先弹三选一。
+    // 「选择平台」弹窗的显隐（2026-10-31）：开发者卡先弹窗、由弹窗分发到本 fork 仓库。
     var showPlatform by remember { mutableStateOf(false) }
     // 背景层（照 miuix demo 的 AboutPage，2026-11-24）：只录背景，logo / 卡片走 foreground blur
     // 采样它。没有这层，textureBlur 只能糊到纯色 surface，图案会完全隐形。
@@ -2023,8 +2074,8 @@ internal fun AboutTab(
                 insideMargin = PaddingValues(0.dp),
             ) {
                 BasicComponent(
-                    title = "Frederic22",
-                    summary = "相逢的人会再相逢。",
+                    title = "HyperExtreme Fold",
+                    summary = "fork 维护者：0xav10086",
                     startAction = {
                         Image(
                             painter = painterResource(R.drawable.profile_photo),
@@ -2044,9 +2095,28 @@ internal fun AboutTab(
                 )
             }
 
+            // 上游 credit 卡片（2026-12-08, 0xav10086）：注明上游来源与视觉素材出处，
+            // 避免被误认为上游官方构建。
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .padding(top = 12.dp)
+                    .then(cardBlurModifier),
+                colors = CardDefaults.defaultColors(Color.Transparent, Color.Transparent),
+                insideMargin = PaddingValues(0.dp),
+            ) {
+                BasicComponent(
+                    title = "上游：HyperExtreme（22Frederic）",
+                    summary = "github.com/22Frederic/HyperExtreme · 视觉素材来源",
+                    endActions = { LinkArrow() },
+                    onClick = { openUrl(context, UpstreamGithubUrl) },
+                )
+            }
+
             // 更新卡（2026-11-25 从设置页搬来，用户定「更新本来一般就在关于页」；**没有小标题**）。
             // 套关于页的磨砂（`cardBlurModifier`），与上面开发者卡、下面设备信息卡一致。
-            // 数据源只有 Gitee 一个 GET（GitHub 只在 Gitee 失败时兜底），夸克网盘**只作跳转目标**。
+            // 数据源只有本 fork 的 GitHub releases/latest 一个 GET（302 Location）。
             Card(
                 modifier = Modifier
                     .fillMaxWidth()

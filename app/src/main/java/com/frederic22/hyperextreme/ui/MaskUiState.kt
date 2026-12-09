@@ -20,6 +20,7 @@ import com.frederic22.hyperextreme.data.LogoFlag
 import com.frederic22.hyperextreme.data.LogoStore
 import com.frederic22.hyperextreme.data.MaskPrefs
 import com.frederic22.hyperextreme.data.MaskRole
+import com.frederic22.hyperextreme.data.MaskScopeFlag
 import com.frederic22.hyperextreme.data.MaskStore
 import com.frederic22.hyperextreme.data.ParallaxCoverFlag
 import com.frederic22.hyperextreme.data.ParallaxFeed
@@ -178,6 +179,10 @@ class MaskUiState(
      * 「关闭替换」、SystemUI 侧插不插背景层，全都看它。
      */
     var parallaxActive by mutableStateOf(prefs.parallaxBgActive)
+        private set
+
+    /** 锁屏遮罩替换的生效屏幕（2026-12-10, 0xav10086）。 */
+    var maskScope by mutableStateOf(prefs.maskScope)
         private set
 
     /** 「视差壁纸效果」的背景图预览（`files/parallax_bg.png`；未选图时为 null）。 */
@@ -643,6 +648,21 @@ class MaskUiState(
         val v = value.coerceIn(0, 1)
         imagePickMode = v
         prefs.setImagePickMode(v)
+    }
+
+    /** 切换锁屏遮罩替换的生效屏幕（2026-12-10）：0 内+外 / 1 仅内 / 2 仅外。 */
+    fun applyMaskScope(value: Int) {
+        val v = value.coerceIn(0, 2)
+        maskScope = v
+        prefs.setMaskScope(v)
+        MaskScopeFlag.push(v)
+        toast(
+            when (v) {
+                MaskPrefs.MASK_SCOPE_INNER -> "生效屏幕：仅内屏"
+                MaskPrefs.MASK_SCOPE_OUTER -> "生效屏幕：仅外屏"
+                else -> "生效屏幕：内屏 + 外屏"
+            },
+        )
     }
 
     /** 「视频预览时静音」（2026-11-29）：裁剪页预览播放器是否静音。 */

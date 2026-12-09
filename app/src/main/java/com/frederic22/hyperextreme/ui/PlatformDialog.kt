@@ -19,25 +19,19 @@ import top.yukonga.miuix.kmp.theme.LocalDismissState
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 开发者主页（酷安）—— 原 `MaskTabs` 里的 `DeveloperProfileUrl`，2026-10-31 随弹窗一起搬来时改名。
- * 链接本身没变。
+ * 项目仓库（本 fork：README / Issue / Release 都在这儿）。
+ *
+ * MODIFIED(2026-12-08, 0xav10086)：开发者卡指向本 fork 仓库
+ * https://github.com/0xav10086/HyperExtreme-Fold；删除上游作者的 B 站 / 酷安入口
+ * （上游信息保留在关于页的「上游：HyperExtreme / 22Frederic」credit 卡片）。详见 MODIFICATIONS.md。
  */
-internal const val DeveloperCoolapkUrl = "https://www.coolapk.com/u/3268364"
-
-/** 项目仓库（README / Issue 都在这儿）。 */
-internal const val DeveloperGithubUrl = "https://github.com/22Frederic/HyperExtreme"
-
-/** B 站主页。 */
-internal const val DeveloperBilibiliUrl = "https://space.bilibili.com/204757951"
+internal const val DeveloperGithubUrl = "https://github.com/0xav10086/HyperExtreme-Fold"
 
 /**
- * 三个平台，**顺序即弹窗里的显示顺序**（用户 2026-10-31 指定：Github → 哔哩哔哩 → 酷安）。
- * 文案按用户给的原话，`Github` 的拼写照抄，不要"纠正"成 GitHub。
+ * 可选平台列表（fork 只有 GitHub 一项）。
  */
 private val PlatformEntries = listOf(
     "打开Github" to DeveloperGithubUrl,
-    "打开哔哩哔哩" to DeveloperBilibiliUrl,
-    "打开酷安" to DeveloperCoolapkUrl,
 )
 
 /**
@@ -51,7 +45,7 @@ private val PlatformEntries = listOf(
  * 先 `onDismissRequest` 再 `dismissState.invoke()`，让退出动画正常播。
  *
  * 2026-11-16：[title] / [entries] 提成参数（**都有默认值**，现有调用一个字不用改）——
- * 「发现新版本 → 确认」也用它，条目换成 [ReleaseEntries]（夸克网盘 / 百度网盘 / GitHub Release）。
+ * 「发现新版本 → 确认」也用它，条目换成 [ReleaseEntries]（本 fork 只有 GitHub Release）。
  */
 @Composable
 internal fun PlatformDialog(

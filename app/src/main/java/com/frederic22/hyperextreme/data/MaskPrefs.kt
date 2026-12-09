@@ -130,6 +130,117 @@ class MaskPrefs(context: Context) {
     }
 
     /**
+     * 「折叠屏四壁纸」开关（2026-12-08, 0xav10086）。
+     *
+     * 开 = hook 侧（`hook/FoldWallpaper.kt`）把桌面/锁屏静态渲染器的 getBitmap 换成
+     * `/data/system/theme_magic/users/0/wallpaper/image/wallpaper4_*.jpg`；
+     * 关 = hook 直接放行，显示系统原生壁纸。
+     *
+     * 与视差/空间/光栅/Alive 互斥：其它链生效中时 hook 不放行（判据见
+     * [com.frederic22.hyperextreme.hook.FoldWallpaper.conflictActive] 与
+     * [com.frederic22.hyperextreme.ui.WallpaperConflict]）。
+     */
+    val foldActive: Boolean
+        get() = prefs.getBoolean(KEY_FOLD_ACTIVE, false)
+
+    fun setFoldActive(value: Boolean) {
+        prefs.edit().putBoolean(KEY_FOLD_ACTIVE, value).commit()
+    }
+
+    /**
+     * 折叠槽位化视差效果（2026-12-09, 0xav10086；2026-12-09 扩展为四槽位）。
+     *
+     * 记录当前使用视差效果的槽位 key（`inner_lock` / `inner_home` / `outer_lock` / `outer_home`），
+     * 空字符串 = 没有槽位使用视差。同一时刻最多一个槽位使用效果。
+     *
+     * 旧键 `fold_parallax_inner_home` 保留用于迁移：slot 为空且旧布尔为 true 时按内屏桌面处理。
+     */
+    val foldParallaxSlot: String
+        get() {
+            val stored = prefs.getString(KEY_FOLD_PARALLAX_SLOT, "").orEmpty()
+            if (stored.isNotEmpty()) return stored
+            return if (prefs.getBoolean(KEY_FOLD_PARALLAX_INNER_HOME, false)) {
+                FoldSlot.INNER_HOME.key
+            } else {
+                ""
+            }
+        }
+
+    /** 兼容旧调用方：等价于 `foldParallaxSlot == inner_home`。 */
+    val foldParallaxInnerHome: Boolean
+        get() = foldParallaxSlot == FoldSlot.INNER_HOME.key
+
+    fun setFoldParallaxSlot(slot: FoldSlot?) {
+        prefs.edit()
+            .putString(KEY_FOLD_PARALLAX_SLOT, slot?.key.orEmpty())
+            .putBoolean(KEY_FOLD_PARALLAX_INNER_HOME, slot == FoldSlot.INNER_HOME)
+            .commit()
+    }
+
+    fun setFoldParallaxInnerHome(value: Boolean) {
+        setFoldParallaxSlot(if (value) FoldSlot.INNER_HOME else null)
+    }
+
+    /**
+     * 折叠槽位光栅效果（2026-12-09, 0xav10086）。
+     *
+     * 记录当前使用光栅效果的槽位 key 与光栅组 id；空 = 没有槽位使用光栅。
+     * 同一时刻最多一个效果槽（与视差互斥）。
+     */
+    val foldRasterSlot: String
+        get() = prefs.getString(KEY_FOLD_RASTER_SLOT, "").orEmpty()
+
+    val foldRasterGroup: String
+        get() = prefs.getString(KEY_FOLD_RASTER_GROUP, "").orEmpty()
+
+    fun setFoldRasterSlot(slot: FoldSlot?) {
+        prefs.edit().putString(KEY_FOLD_RASTER_SLOT, slot?.key.orEmpty()).commit()
+    }
+
+    fun setFoldRasterGroup(groupId: String?) {
+        prefs.edit().putString(KEY_FOLD_RASTER_GROUP, groupId.orEmpty()).commit()
+    }
+
+    /**
+     * 折叠槽位空间效果（2026-12-10, 0xav10086）。
+     *
+     * 记录当前使用空间效果的槽位 key 与空间缓存 key；空 = 没有槽位使用空间。
+     * 同一时刻最多一个效果槽（与视差/光栅互斥）。
+     */
+    val foldSpatialSlot: String
+        get() = prefs.getString(KEY_FOLD_SPATIAL_SLOT, "").orEmpty()
+
+    val foldSpatialKey: String
+        get() = prefs.getString(KEY_FOLD_SPATIAL_KEY, "").orEmpty()
+
+    fun setFoldSpatialSlot(slot: FoldSlot?) {
+        prefs.edit().putString(KEY_FOLD_SPATIAL_SLOT, slot?.key.orEmpty()).commit()
+    }
+
+    fun setFoldSpatialKey(key: String?) {
+        prefs.edit().putString(KEY_FOLD_SPATIAL_KEY, key.orEmpty()).commit()
+    }
+
+    /**
+     * 折叠槽位 Alive 效果（2026-12-10, 0xav10086）。
+     *
+     * v1 只允许锁屏槽位；记录 Alive 卡 id 与槽位 key。
+     */
+    val foldAliveSlot: String
+        get() = prefs.getString(KEY_FOLD_ALIVE_SLOT, "").orEmpty()
+
+    val foldAliveId: String
+        get() = prefs.getString(KEY_FOLD_ALIVE_ID, "").orEmpty()
+
+    fun setFoldAliveSlot(slot: FoldSlot?) {
+        prefs.edit().putString(KEY_FOLD_ALIVE_SLOT, slot?.key.orEmpty()).commit()
+    }
+
+    fun setFoldAliveId(id: String?) {
+        prefs.edit().putString(KEY_FOLD_ALIVE_ID, id.orEmpty()).commit()
+    }
+
+    /**
      * 光栅壁纸的**最大幅度角度**（度，15..60，默认 25）—— 2026-11-04 用户要求。
      *
      * 语义：从第一张擦到最后一张需要的**横向转角**。值越大越"钝"（要转更多才换一张）。
@@ -981,6 +1092,18 @@ class MaskPrefs(context: Context) {
         prefs.edit().putInt(KEY_IMAGE_PICK_MODE, value.coerceIn(0, 1)).commit()
     }
 
+    /**
+     * 锁屏遮罩替换的生效屏幕（2026-12-10, 0xav10086）：
+     * 0 = 内屏+外屏；1 = 仅内屏；2 = 仅外屏。
+     */
+    val maskScope: Int
+        get() = prefs.getInt(KEY_MASK_SCOPE, MASK_SCOPE_BOTH)
+            .takeIf { it in 0..2 } ?: MASK_SCOPE_BOTH
+
+    fun setMaskScope(value: Int) {
+        prefs.edit().putInt(KEY_MASK_SCOPE, value.coerceIn(0, 2)).commit()
+    }
+
     /** 「视频预览时静音」（2026-11-29）：只给裁剪页的预览播放器用。 */
     fun setVideoPreviewMuted(on: Boolean) {
         prefs.edit().putBoolean(KEY_VIDEO_PREVIEW_MUTED, on).commit()
@@ -1093,6 +1216,21 @@ class MaskPrefs(context: Context) {
         const val KEY_RASTER_SCOPE = "raster_scope"
         const val KEY_RASTER_LOCK_DEPTH = "raster_lock_depth"
         const val KEY_ALIVE_LOCK_DEPTH = "alive_lock_depth"
+        /** 「折叠屏四壁纸」开关（2026-12-08, 0xav10086）。 */
+        const val KEY_FOLD_ACTIVE = "fold_wallpaper_active"
+        /** 内屏桌面使用视差效果（2026-12-09, 0xav10086）。 */
+        const val KEY_FOLD_PARALLAX_INNER_HOME = "fold_parallax_inner_home"
+        /** 当前使用视差效果的折叠槽位 key（2026-12-09 扩展为四槽位；空 = 无）。 */
+        const val KEY_FOLD_PARALLAX_SLOT = "fold_parallax_slot"
+        /** 当前使用光栅效果的折叠槽位 key 与光栅组 id（2026-12-09；空 = 无）。 */
+        const val KEY_FOLD_RASTER_SLOT = "fold_raster_slot"
+        const val KEY_FOLD_RASTER_GROUP = "fold_raster_group"
+        /** 当前使用空间效果的折叠槽位 key 与空间缓存 key（2026-12-10；空 = 无）。 */
+        const val KEY_FOLD_SPATIAL_SLOT = "fold_spatial_slot"
+        const val KEY_FOLD_SPATIAL_KEY = "fold_spatial_key"
+        /** 当前使用 Alive 效果的折叠槽位 key 与 Alive 卡 id（2026-12-10；空 = 无）。 */
+        const val KEY_FOLD_ALIVE_SLOT = "fold_alive_slot"
+        const val KEY_FOLD_ALIVE_ID = "fold_alive_id"
         const val KEY_RASTER_MAX_ANGLE = "raster_max_angle"
         const val KEY_RASTER_TRANSITION = "raster_transition"
         const val KEY_RASTER_SETTLE = "raster_settle"
@@ -1217,6 +1355,12 @@ class MaskPrefs(context: Context) {
         const val FORCE_TONE_DARK_OPAQUE = 4
 
         const val KEY_PROTECTING = "protecting"
+
+        /** 锁屏遮罩替换的生效屏幕（2026-12-10, 0xav10086）。 */
+        const val KEY_MASK_SCOPE = "mask_scope"
+        const val MASK_SCOPE_BOTH = 0
+        const val MASK_SCOPE_INNER = 1
+        const val MASK_SCOPE_OUTER = 2
         const val KEY_ROOT_AVAILABLE = "root_available"
         const val KEY_THEME_MODE = "theme_mode"
         const val THEME_SYSTEM = "system"

@@ -55,7 +55,7 @@ class XposedProvider : ContentProvider() {
     companion object {
         const val METHOD_SEND_BINDER = "SendBinder"
         const val KEY_BINDER = "binder"
-        const val AUTHORITY = "com.frederic22.hyperextreme.XposedService"
+        const val AUTHORITY = "io.github.bemlyav86happy.hyperextreme.fold.XposedService" // MODIFIED(2026-12-08, 0xav10086) 跟随 applicationId
 
         @Volatile
         private var frameworkBinder: IBinder? = null

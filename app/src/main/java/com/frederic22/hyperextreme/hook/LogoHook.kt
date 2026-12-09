@@ -434,7 +434,7 @@ internal object LogoHook {
     private fun decode(ctx: Context, which: String, mode: String): android.graphics.Bitmap? =
         runCatching {
             val uri = Uri.parse(
-                "content://com.frederic22.hyperextreme.provider/logo/${which}_$mode",
+                "content://io.github.bemlyav86happy.hyperextreme.fold.provider/logo/${which}_$mode", // MODIFIED(2026-12-08, 0xav10086) 跟随 applicationId
             )
             ctx.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
                 BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor)

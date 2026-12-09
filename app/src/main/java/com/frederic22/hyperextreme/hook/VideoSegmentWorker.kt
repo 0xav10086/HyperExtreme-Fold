@@ -63,7 +63,7 @@ internal object VideoSegmentWorker {
      * `Android/media` 是 Android 11+ 保留的公开区，双方都能访问。
      */
     private const val EXT_DIR =
-        "/storage/emulated/0/Android/media/com.frederic22.hyperextreme/vseg"
+        "/storage/emulated/0/Android/media/io.github.bemlyav86happy.hyperextreme.fold/vseg" // MODIFIED(2026-12-08, 0xav10086) 跟随 applicationId
 
     /** 轮询间隔。0.4s —— 比人眼感知快，又不会把待机功耗拉起来。 */
     private const val POLL_MS = 400L

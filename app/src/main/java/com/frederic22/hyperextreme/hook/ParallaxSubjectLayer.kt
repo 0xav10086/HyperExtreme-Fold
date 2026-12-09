@@ -89,6 +89,16 @@ internal object ParallaxSubjectLayer {
     private var subjectBitmap: Bitmap? = null
     private var bgBitmap: Bitmap? = null
 
+    /**
+     * 当前层是否带主体（2026-12-10, 0xav10086）。
+     * 折叠四壁纸槽位只做背景视差：`crop_subject` 是全局共享文件，
+     * 不一定属于当前槽位的壁纸，叠上去会串图。
+     */
+    @Volatile
+    private var subjectMode = true
+
+    fun subjectEnabled(): Boolean = subjectMode
+
     private var txCtor: java.lang.reflect.Constructor<*>? = null
     private var scClsRef: Class<*>? = null
     private var txClsRef: Class<*>? = null
@@ -254,7 +264,8 @@ internal object ParallaxSubjectLayer {
                 )
                 canvas.drawBitmap(bitmap, src, dst, paint)
                 log(
-                    "内容已居中绘制：buffer=${vw}x$vh 余量=$MARGIN 偏移=$contentOffX,$contentOffY",
+                    "内容已居中绘制：buffer=${vw}x$vh 余量=$MARGIN 偏移=$contentOffX,$contentOffY " +
+                        "图=${bitmap.width}x${bitmap.height} p10=#${Integer.toHexString(bitmap.getPixel(10, 10))}",
                 )
                 true
             } finally {
@@ -310,6 +321,13 @@ internal object ParallaxSubjectLayer {
     private var setPositionM: Method? = null
     private var setMatrixM: Method? = null
 
+    /**
+     * `Transaction#setLayer(SurfaceControl, int)`：显式把两层放到壁纸 surface 之上
+     * （2026-12-09, 0xav10086）。壁纸重载后 `Wallpaper BBQ wrapper` 可能新建在同级，
+     * 默认 z=0 会盖住我们；这里固定背景 z=1、主体 z=2。
+     */
+    private var setLayerM: Method? = null
+
     /** 当前挂载的父层标识（没挂载时为 null）。 */
     fun parentTag(): String? = if (attached) attachedParentTag else null
 
@@ -350,9 +368,11 @@ internal object ParallaxSubjectLayer {
         width: Int,
         height: Int,
         bgBitmap: Bitmap?,
+        withSubject: Boolean = true,
     ): Boolean {
         if (attached) return true
         if (failed) return false
+        subjectMode = withSubject
         return runCatching {
             val scCls = Class.forName("android.view.SurfaceControl", false, loader)
             scClsRef = scCls
@@ -387,6 +407,9 @@ internal object ParallaxSubjectLayer {
                     FloatArray::class.java,
                 )
             }.getOrNull()
+            setLayerM = runCatching {
+                txCls.getMethod("setLayer", scCls, Int::class.javaPrimitiveType)
+            }.getOrNull()
 
             // ---- 1. 背景层（先建 → 在主体层之下） ----
             // buffer 比屏幕大 2×MARGIN：内容居中画，四周余量留给缩放与位移
@@ -399,20 +422,25 @@ internal object ParallaxSubjectLayer {
             applyBufferSize(bgSc, bufW, bufH)
 
             // ---- 2. 主体层 ----
+            // 折叠四壁纸槽位：只做背景视差（crop_subject 不属于当前槽位，叠上去会串图）。
             val subjectFile = File(CROP_SUBJECT)
-            val subjBmp = if (subjectFile.isFile) {
+            val subjBmp = if (withSubject && subjectFile.isFile) {
                 runCatching { BitmapFactory.decodeFile(CROP_SUBJECT) }.getOrNull()
             } else {
                 null
             }
+            subjectBitmap = subjBmp
             if (subjBmp == null) {
-                log("没有可用的主体图（$CROP_SUBJECT）—— 只做背景层")
+                if (!withSubject) {
+                    log("折叠槽位：主体层不参与（只做背景视差）")
+                } else {
+                    log("没有可用的主体图（$CROP_SUBJECT）—— 只做背景层")
+                }
             } else {
                 val subjSc = createLayer(builderCls, scCls, leash, NAME, bufW, bufH)
                 subjectLayer.sc = subjSc
                 subjectLayer.surface = surfaceCls.getConstructor(scCls).newInstance(subjSc) as Surface
                 applyBufferSize(subjSc, bufW, bufH)
-                subjectBitmap = subjBmp
             }
 
             this.bgBitmap = bgBitmap
@@ -423,6 +451,11 @@ internal object ParallaxSubjectLayer {
                 val t = txCtor!!.newInstance()
                 show.invoke(t, bgSc)
                 subjectLayer.sc?.let { show.invoke(t, it) }
+                // 显式 z 序：壁纸 surface 默认 z=0，我们放 1/2，避免重载后被盖住。
+                setLayerM?.let { m ->
+                    m.invoke(t, bgSc, 1)
+                    subjectLayer.sc?.let { m.invoke(t, it, 2) }
+                }
                 applyTx!!.invoke(t)
             }.onFailure { log("show 失败：$it") }
 
@@ -628,6 +661,23 @@ internal object ParallaxSubjectLayer {
 
     fun hide() = setAlphaTo(0f)
 
+    /**
+     * 调试：分别设置背景层 / 主体层 alpha（2026-12-09, 0xav10086）。
+     *
+     * 用于区分「层没画对」与「层被系统壁纸盖住」：隐藏背景层后如果看到系统壁纸，
+     * 说明层本身可见；如果画面不变，说明层被父层/系统壁纸遮挡。
+     */
+    fun setLayerAlpha(bgAlpha: Float, subjectAlpha: Float) {
+        if (!attached) return
+        runCatching {
+            val t = txCtor!!.newInstance()
+            bgLayer.sc?.let { setAlpha!!.invoke(t, it, bgAlpha) }
+            subjectLayer.sc?.let { setAlpha!!.invoke(t, it, subjectAlpha) }
+            applyTx!!.invoke(t)
+            log("调试 alpha：bg=$bgAlpha subj=$subjectAlpha")
+        }.onFailure { log("调试 alpha 失败：$it") }
+    }
+
     fun show() = setAlphaTo(1f)
 
     /**
@@ -641,6 +691,8 @@ internal object ParallaxSubjectLayer {
             // 即使没挂上也要清 failed —— 否则一次 attach 失败后，
             // attach() 里的 `if (failed) return false` 会把它永久挡在门外（层再也建不出来）。
             failed = false
+            bgBitmap = null
+            subjectBitmap = null
             return
         }
         log("destroy 开始（bg=${bgLayer.sc != null}, subj=${subjectLayer.sc != null}）")
@@ -683,6 +735,8 @@ internal object ParallaxSubjectLayer {
         subjectLayer.surface = null
         subjectLayer.lastScale = Float.NaN
         subjectLayer.contentPainted = false
+        bgBitmap = null
+        subjectBitmap = null
         attached = false
         attachedParentTag = null
         currentAlpha = -1f

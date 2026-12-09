@@ -1,0 +1,367 @@
+# MODIFICATIONS
+
+本文件记录本 fork（HyperExtreme Fold）相对上游 [HyperExtreme](https://github.com/22Frederic/HyperExtreme) 的所有改动。
+上游许可证：AGPL-3.0（见 [LICENSE](LICENSE)）；本 fork 的修改同样以 AGPL-3.0-only 发布。
+修改人：0xav10086。
+
+> 代码包名保留上游命名空间（`com.frederic22.hyperextreme`）以最小化 diff，应用身份由
+> applicationId（`io.github.bemlyav86happy.hyperextreme.fold`）区分；fork 修改归属见本文件。
+
+| 日期 | 文件 | 修改说明 |
+| --- | --- | --- |
+| 2026-12-08 | `app/build.gradle.kts` | applicationId 改为 `io.github.bemlyav86happy.hyperextreme.fold`；versionCode/versionName 重置为 `1` / `1.0.0`；文件头加 SPDX 与修改说明。 |
+| 2026-12-08 | `app/src/main/AndroidManifest.xml` | 三个 provider 的 authority 改用 `${applicationId}` 占位；更新 INTERNET 权限注释；文件头加修改说明。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/data/MaskProvider.kt` | `AUTHORITY` 改为 `io.github.bemlyav86happy.hyperextreme.fold.provider`。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/hook/{AliveOverlay,AliveRenderer,RasterOverlay,RasterRenderer,SpatialOverlay,SpatialRenderer}.kt` | provider `AUTHORITY` 常量同步为新 authority。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/hook/LogoHook.kt` | logo 图片 `content://` authority 改为新 authority。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/aicr/AicrProtocol.kt` | `AUTHORITY` 与 `ACTION_SEGMENT` 改为新 applicationId 前缀。 |
+| 2026-12-08 | `app/src/main/java/io/github/libxposed/service/XposedProvider.kt` | `AUTHORITY` 改为 `io.github.bemlyav86happy.hyperextreme.fold.XposedService`。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/hook/ParallaxBg.kt` | 广播 `ACTION` 改为新 applicationId 前缀。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/hook/ScreenFlash.kt` | 广播 `ACTION` 改为新 applicationId 前缀。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/hook/HookEntry.kt` | `MODULE_PACKAGE` 改为新 applicationId；`BUILD_TAG` 更新为 fork 身份。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/hook/VideoSegmentWorker.kt` | 交换目录改为 `Android/media/io.github.bemlyav86happy.hyperextreme.fold/vseg`。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/data/UpdateChecker.kt` | 更新源改为本 fork 的 `releases/latest`；删除上游 Gitee 源与夸克/百度网盘入口；失败不回落上游；Tag 解析支持 `code-name` 格式。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/ui/UpdateDialogs.kt` | 发布页入口只剩 GitHub Release（本 fork）。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/ui/PlatformDialog.kt` | 开发者卡指向本 fork 仓库；删除上游作者的 B 站 / 酷安入口。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/ui/MaskTabs.kt` | 关于页：开发者卡改“HyperExtreme Fold / 0xav10086”；新增“上游：HyperExtreme（22Frederic）”credit 卡片；捐赠卡改“支持上游作者（爱发电）”；协议卡链接改指本 fork LICENSE。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/ui/MaskSwapScreen.kt` | 首页底部字标改为 “HyperExtreme Fold”。 |
+| 2026-12-08 | `app/src/main/res/values/strings.xml` | `app_name` 改为 “HyperExtreme Fold”。 |
+| 2026-12-08 | `.gitignore` | 增加 `*.apk` / `*.idsig`（APK 只走 Release 资产，不入库）。 |
+| 2026-12-08 | `README.md` | 标题与徽章改指本 fork；新增「来源与 License」节与品牌素材说明；发布渠道只留本 fork GitHub Releases。 |
+
+### 阶段 2：折叠屏四壁纸 Hook（2026-12-08）
+
+| 日期 | 文件 | 修改说明 |
+| --- | --- | --- |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/hook/FoldWallpaper.kt`（新增） | 折叠屏四壁纸 hook：挂 Desktop/Keyguard 静态渲染器 `getBitmap()`，按 surface 宽度判内外屏、按渲染器判锁屏/桌面，读 `wallpaper4_*.jpg`；未开启/冲突/文件缺失/异常一律 `chain.proceed()`。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/hook/HookEntry.kt` | `WALLPAPER_PACKAGE` 分支注册 `guard("折叠屏四壁纸") { FoldWallpaper.install(...) }`。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/data/MaskPrefs.kt` | 新增 `KEY_FOLD_ACTIVE`（`fold_wallpaper_active`）与 `foldActive`/`setFoldActive`。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/data/MaskProvider.kt` | `config` bundle 增补 `KEY_FOLD_ACTIVE`（bool）。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/hook/HookRuntime.kt` | `HookConfig` 增补 `foldActive` 字段并解析。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/ui/WallpaperConflict.kt` | `WallpaperChain` 新增 `FOLD`；`detect()`/`summary()`/`disable()` 接入折叠屏四壁纸互斥。 |
+
+### 阶段 2 编译修复（2026-12-08，方案 A）
+
+`WallpaperChain` 新增 `FOLD` 成员后，两处非穷尽 `when` 报错，按方案 A 修复：
+
+| 日期 | 文件 | 修改说明 |
+| --- | --- | --- |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/data/HomeCover.kt` | `runningCover()` 的 `when` 增 `FOLD -> null`（与视差同语义，不参与"当前应用"封面聚合）；KDoc 表格补一行。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/ui/MaskSwapScreen.kt` | `DetailPage` 枚举新增 `FoldWallpaper`（含 `TODO(stage-3)` 说明）。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/ui/MaskDetailActivity.kt` | 标题 `when` 增「折叠屏四壁纸」；正文路由到占位页。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/ui/MaskTabs.kt` | 首页「当前运行」卡的 `page` when 增 `FOLD -> DetailPage.FoldWallpaper`；新增显式占位正文 `FoldWallpaperPlaceholderDetail`（首行文案"占位页：正式 UI 将在阶段 3 实现"，`TODO(stage-3)` 供阶段 3 检索替换）。 |
+
+### 阶段 3：折叠屏四壁纸 UI（2026-12-08）
+
+| 日期 | 文件 | 修改说明 |
+| --- | --- | --- |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/data/FoldControl.kt`（新增） | 四槽位状态（SharedPreferences `fold_wallpaper_slots`）、选图导入、裁剪/渲染（内 1916×2160 / 外 1080×2520）、`RootShell` 写入 `wallpaper4_*.jpg` 并重启 miwallpaper、恢复原生；开关沿用 `MaskPrefs.foldActive`。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/ui/FoldCropActivity.kt`（新增） | 独立裁剪页：缩放 / 拖动 / 90° 旋转 / 填满·适应 / 黑底·白底，预览与落盘同一套几何。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/ui/FoldWallpaperDetail.kt`（新增） | 四槽位卡（缩略图/换图/进裁剪）、应用四张、恢复原生、与其它壁纸链的冲突弹窗。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/ui/MaskTabs.kt` | 移除阶段 2 占位页；一级功能页新增「折叠屏四壁纸」入口卡。 |
+
+### 阶段 4 真机修复（2026-12-08）
+
+| 日期 | 文件 | 修改说明 |
+| --- | --- | --- |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/data/FoldFlag.kt`（新增） | 折叠屏四壁纸开关的跨进程通道：`debug.hyperextreme.fold_active` 系统属性（`getRemotePreferences` 是陈旧快照，真机验证 prefs=true 而 hook 读到 false）。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/hook/FoldWallpaper.kt` | 开关与互斥判定改为「系统属性优先、remote prefs 回退」；互斥读取 Spatial/Raster/Alive/Parallax 的属性。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/data/FoldControl.kt` | 应用/恢复顺序修正：先在 root 脚本内 `setprop` 开关，再 `am force-stop com.miui.miwallpaper`；prefs 先行置位/失败回滚。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/App.kt` | 进程启动时按 prefs 补推 `FoldFlag`（`debug.*` 属性不持久化）。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/hook/HookEntry.kt` | `BUILD_TAG` 更新为本轮修复构建标识。 |
+| 2026-12-09 | `app/src/main/java/com/frederic22/hyperextreme/ui/FoldWallpaperDetail.kt` | 冲突弹窗「关闭」后的自动继续应用修复：在协程挂起前捕获 `pendingApply`（dismiss 回调会清掉它）。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/ui/MaskDetailActivity.kt` | 正文路由由占位改为 `FoldWallpaperDetail(state)`。 |
+| 2026-12-08 | `app/src/main/java/com/frederic22/hyperextreme/ui/MaskSwapScreen.kt` | `DetailPage.FoldWallpaper` 注释更新为正式页（移除 TODO(stage-3)）。 |
+| 2026-12-08 | `app/src/main/AndroidManifest.xml` | 注册 `FoldCropActivity`（`exported=false`，`Theme.MaskSwap`）。 |
+
+### 阶段 5：槽位化效果 v1 —— 内屏桌面视差（2026-12-09）
+
+目标：四壁纸的内屏桌面槽可以切换为「视差效果」；同一时刻最多一个效果槽（v1 仅内屏桌面），
+效果未就绪时回退该槽静态图。锁屏、外屏以及其余三个槽位始终是静态图。
+
+| 日期 | 文件 | 修改说明 |
+| --- | --- | --- |
+| 2026-12-09 | `app/src/main/java/com/frederic22/hyperextreme/data/FoldControl.kt` | `FoldSlotEffect`（`NONE`/`PARALLAX`）与 `FoldSlotState.effect`；`setEffect()` 只允许内屏桌面设视差；`apply()`/`restore()` 同步写入 `debug.hyperextreme.fold_parallax` 并调用 `FoldParallaxControl`；应用前校验视差背景存在。 |
+| 2026-12-09 | `app/src/main/java/com/frederic22/hyperextreme/data/FoldParallaxControl.kt`（新增） | 内屏桌面视差的开关控制：写 `fold_parallax_inner_home` + `parallax_bg_active`、推 `FoldFlag`/`ParallaxCoverFlag`、广播 `ParallaxBg`。 |
+| 2026-12-09 | `app/src/main/java/com/frederic22/hyperextreme/data/FoldFlag.kt` | 新增 `PROP_PARALLAX`（`debug.hyperextreme.fold_parallax`）与 `pushParallax()`。 |
+| 2026-12-09 | `app/src/main/java/com/frederic22/hyperextreme/data/MaskPrefs.kt` | 新增 `KEY_FOLD_PARALLAX_INNER_HOME`（`fold_parallax_inner_home`）与读写方法。 |
+| 2026-12-09 | `app/src/main/java/com/frederic22/hyperextreme/data/MaskProvider.kt` | `config` bundle 增补 `KEY_FOLD_PARALLAX_INNER_HOME`（bool）。 |
+| 2026-12-09 | `app/src/main/java/com/frederic22/hyperextreme/App.kt` | 进程启动补推 `FoldFlag.pushParallax(foldParallaxInnerHome && parallaxBgActive)`；若内屏桌面仍选择视差，主动补发一次开启广播（重启后 SystemUI 视图可能先于 hook 入窗，单靠入窗自愈不会触发）。 |
+| 2026-12-09 | `app/src/main/java/com/frederic22/hyperextreme/hook/ParallaxSubjectLayer.kt` | 两层显式 `Transaction#setLayer`（背景 z=1、主体 z=2），避免壁纸 surface 重载后盖住视差层；新增调试用 `setLayerAlpha()`。 |
+| 2026-12-09 | `app/src/main/java/com/frederic22/hyperextreme/hook/ParallaxBg.kt` | 新增调试 extra `debug_bg_alpha` / `debug_subj_alpha`（分别隐藏背景/主体层，用于区分「画错」与「被系统壁纸盖住」）；背景解码日志补尺寸与角点像素。 |
+| 2026-12-09 | `app/src/main/java/com/frederic22/hyperextreme/hook/ParallaxBg.kt` | `ParallaxConfig` 增 `foldInnerHome`；折叠模式下**不插锁屏背景层、不动锁屏主体**，只建桌面层；桌面层仅在展开态（display 宽度 ≥1500）存在，折叠态主动 `destroy` + `hide` + 复位 leash；显示尺寸改用 `Display#getRealMetrics`，避免 `Resources.getSystem()` 在折叠切换时滞后；背景图预载。 |
+| 2026-12-09 | `app/src/main/java/com/frederic22/hyperextreme/hook/FoldWallpaper.kt` | 互斥判定豁免「折叠槽位视差」：`debug.hyperextreme.fold_parallax=1` 时不再把视差算作冲突链，否则四壁纸会整体回退原生。 |
+| 2026-12-09 | `app/src/main/java/com/frederic22/hyperextreme/ui/WallpaperConflict.kt` | `detect()` 在 `foldParallaxInnerHome && foldActive` 时不再把视差列为「另一条正在运行的链」（它是四壁纸的子效果）。 |
+| 2026-12-09 | `app/src/main/java/com/frederic22/hyperextreme/ui/FoldWallpaperDetail.kt` | 内屏桌面卡新增「视差效果」开关（仅该槽显示）；应用前检查视差背景；应用/恢复同步视差链；显示「视差已关闭，当前回退静态图」提示。 |
+
+真机验证（2026-12-09，MIX Fold 3）：
+- 锁屏保持静态红图，视差未侵入锁屏；
+- 展开态桌面层建立（`PSL 两层已挂到壁纸 leash 下` / `PDL 已接管`）；
+- 切回折叠态（外屏）后层被删除（`PSL destroy` + `Transaction.remove`）；
+- 合成倾角注入 ±0.8 时背景层位移 ±20px、主体层 ∓36px，视差确实在动；
+- UI 流程已走通：内屏桌面卡「视差效果」开关 → 「应用壁纸与视差效果」→ 生效；关闭开关 → 「应用四张壁纸」→ 视差层销毁、内屏桌面回到静态图；
+- 应用/恢复会先写 `debug.hyperextreme.fold_parallax`，再重启 miwallpaper；`FoldWallpaper` 豁免折叠视差、继续提供静态底图。
+
+已知问题（v1）：
+- **SystemUI 被强杀会留下孤儿层**：`killall com.android.systemui` 时 JVM shutdown hook 不一定执行，`he-parallax-bg/subject` 会以 `handleNotAlive` + alpha=1 留在 SurfaceFlinger 根层，盖住壁纸；重启 miwallpaper 清不掉，需重启 SurfaceFlinger 或整机。v1 规避方式：避免在视差生效时强杀 SystemUI；后续版本改用 SystemUI 自有的 `TYPE_WALLPAPER` 窗口绘制（进程死亡时由 WindowManager 自动移除）。
+- **主题 `crop_subject` 可能包含整张原壁纸**：视差主体层直接使用 `/data/system/theme_magic/users/0/wallpaper/crop_subject`；若该抠像本身包含背景（当前测试主题即是），会盖住导入的视差背景。这与普通视差壁纸的行为一致，不是折叠集成的额外问题；v2 可考虑只用背景层或按主题能力提示。
+- 重启后 `debug.*` 属性不持久化：App 启动会补推并补发开启广播；若用户重启后未打开 App，四壁纸和视差都不会自动恢复（与上游其它链一致）。
+
+### 阶段 6：四槽位效果通用化 + 光栅壁纸（2026-12-09/10）
+
+目标：四个槽位都可选「静态 / 视差 / 光栅」，同一时刻最多一个效果槽；光栅复用现有
+`RasterRenderer` / `RasterFlag` 通道，只增加「槽位场景（锁屏/桌面）+ 内/外屏」作用域。
+v1 只支持图片型光栅组；视频组需要关键帧优化，留到后续版本。
+
+| 日期 | 文件 | 修改说明 |
+| --- | --- | --- |
+| 2026-12-09 | `data/FoldControl.kt` | `FoldSlotEffect` 增 `RASTER`；`FoldSlotState` 增 `rasterGroupId`；`FoldSlot` 增 `isInner/isLock/isHome`；`setEffect()` 改为四槽位通用并保证单效果槽；`apply()` 校验光栅组、写 `fold_raster` 属性、重启壁纸进程后经 `WallpaperProc.applyWhenReady` 再启用光栅；`restore()` 同时撤销光栅。 |
+| 2026-12-09 | `data/FoldRasterControl.kt`（新增） | 槽位光栅开关：校验图片组 → 写 `fold_raster_slot/group` → 推 `FoldFlag.PROP_RASTER` + `RasterFlag.push(active, key, scope, … foldDisplay)`。 |
+| 2026-12-09 | `data/RasterFlag.kt` | 新增 `PROP_FOLD_DISPLAY`（`debug.hyperextreme.raster_fold_display`，-1 普通 / 0 内屏 / 1 外屏）；`push()` 增 `foldDisplay` 参数并原子下发。 |
+| 2026-12-09 | `data/MaskPrefs.kt` | 新增 `KEY_FOLD_RASTER_SLOT` / `KEY_FOLD_RASTER_GROUP` 与读写；光栅槽位与视差槽位互斥。 |
+| 2026-12-09 | `data/MaskProvider.kt` | `config` 增补折叠光栅槽位/组；换壁纸自动关闭与壁纸进程重启收尾时同时清理折叠光栅。 |
+| 2026-12-09 | `data/FoldFlag.kt` | 新增 `PROP_RASTER`（`debug.hyperextreme.fold_raster`）与 `pushRaster()`。 |
+| 2026-12-09 | `App.kt` | 启动补推 `FoldFlag.pushRaster`；若槽位选择光栅，经 `WallpaperProc.applyWhenReady` 重新启用；若两个效果都有脏数据，以视差为准。 |
+| 2026-12-09 | `hook/HookRuntime.kt` | 新增 `displayMetrics()` / `isInnerDisplay()`（DisplayManager 实时取默认屏尺寸，折叠切换不滞后）。 |
+| 2026-12-09 | `hook/HookEntry.kt` | 光栅轮询读 `PROP_FOLD_DISPLAY`；当前屏幕不匹配时停止渲染器，屏幕切换时重建；启动日志带 foldDisplay。 |
+| 2026-12-09 | `hook/RasterRenderer.kt` | 启动尺寸改用 `HookRuntime.displayMetrics()`，折叠切换后按新屏幕/新 leash 重建。 |
+| 2026-12-09 | `hook/FoldWallpaper.kt` | 互斥判定豁免折叠光栅：`fold_raster` 属性（或组 id）非空时不再把 `raster_active` 算作冲突链。 |
+| 2026-12-09 | `ui/FoldWallpaperDetail.kt` | 每个槽位卡新增「效果」下拉（静态图片 / 视差壁纸 / 光栅壁纸）；选光栅时显示「光栅组」下拉（仅列图片组）；应用/恢复同时处理光栅；页面文案与按钮改为通用「效果」。 |
+
+真机验证（2026-12-09/10，MIX Fold 3）：
+- **外屏锁屏光栅**：折叠态、scope=0、foldDisplay=1，1080×2520 正确挂载并显示测试组渐变图；日志 `RASTER 渲染器已启动` / `RASTER 挂载：showWhenLocked=true`。
+- **屏幕作用域门控**：把 foldDisplay 改成 0（内屏）后，外屏立即 `RASTER 折叠槽位不在当前屏幕 → 停止渲染器`，回到静态蓝图。
+- **外屏桌面光栅**：scope=1、foldDisplay=1，渲染器挂到桌面 leash；用户晃动手机确认有光栅擦除效果。
+- 光栅停止/切换走 `RasterRenderer.stopInternal` 的 `Transaction.remove`，不会像视差那样依赖壁纸 leash 的生命周期。
+
+已知限制：
+- 折叠槽位光栅 v1 **只支持图片组**；视频组在 UI 中不列出，`FoldRasterControl` 也会拒绝。
+- 效果槽同一时刻只有一个；选择光栅会清掉其它槽位的视差/光栅意图。
+- 光栅组下拉目前按「组 1 / 组 2…」显示，未读取用户自定义名称（光栅组本身没有名称字段）。
+- 光栅渲染器在 SystemUI 被强杀时同样可能留下 `he-raster-*` 层（与视差同源问题）；正常停止/切换会主动 `Transaction.remove`，重启 SurfaceFlinger 可清孤儿层。
+
+### 阶段 7：空间壁纸槽位化（2026-12-10）
+
+目标：四个槽位都可选「空间壁纸」；复用现有 `SpatialRenderer` / `SpatialFlag`，增加
+「槽位场景（锁屏/桌面）+ 内/外屏」作用域。v1 只支持 LSPosed 链；空间缓存需先在
+「功能 → 空间壁纸」选择图片并生成深度缓存。
+
+| 日期 | 文件 | 修改说明 |
+| --- | --- | --- |
+| 2026-12-10 | `data/FoldControl.kt` | `FoldSlotEffect` 增 `SPATIAL`；`FoldSlotState` 增 `spatialKey`；`setEffect()` 支持空间缓存 key；`apply()` 校验空间缓存、写 `fold_spatial` 属性、重启壁纸进程后经 `WallpaperProc.applyWhenReady` 启用空间；`restore()` 同时撤销空间。 |
+| 2026-12-10 | `data/FoldSpatialControl.kt`（新增） | 槽位空间开关：校验 `SpatialDepth.listCandidates(...).hasLayers` → 写 `fold_spatial_slot/key` → 推 `FoldFlag.PROP_SPATIAL` + `SpatialFlag.push(active, key, scope, lockDepth, crop, foldDisplay)`。 |
+| 2026-12-10 | `data/SpatialFlag.kt` | 新增 `PROP_FOLD_DISPLAY`（`debug.hyperextreme.spatial_fold_display`，-1 普通 / 0 内屏 / 1 外屏）；`push` / `pushRestart` 增 `foldDisplay` 参数并原子下发。 |
+| 2026-12-10 | `data/FoldFlag.kt` | 新增 `PROP_SPATIAL`（`debug.hyperextreme.fold_spatial`）与 `pushSpatial()`。 |
+| 2026-12-10 | `data/MaskPrefs.kt` | 新增 `KEY_FOLD_SPATIAL_SLOT` / `KEY_FOLD_SPATIAL_KEY` 与读写；与视差/光栅槽位互斥。 |
+| 2026-12-10 | `data/MaskProvider.kt` | `config` 增补折叠空间槽位/key；换壁纸自动关闭与壁纸进程重启收尾时同时清理折叠空间。 |
+| 2026-12-10 | `App.kt` | 启动补推 `FoldFlag.pushSpatial`；槽位选择空间时经 `WallpaperProc.applyWhenReady` 重新启用；效果优先级 视差 > 空间 > 光栅。 |
+| 2026-12-10 | `hook/HookEntry.kt` | 空间轮询读 `PROP_FOLD_DISPLAY`；当前屏幕不匹配时停止渲染器，屏幕切换时重建；启动日志带 foldDisplay。 |
+| 2026-12-10 | `hook/SpatialRenderer.kt` | 启动尺寸改用 `HookRuntime.displayMetrics()`，折叠切换后按新屏幕/新 leash 重建。 |
+| 2026-12-10 | `hook/FoldWallpaper.kt` | 互斥判定豁免折叠空间：`fold_spatial` 属性（或空间 key）非空时不再把 `spatial_active` 算作冲突链。 |
+| 2026-12-10 | `ui/FoldWallpaperDetail.kt` | 效果下拉新增「空间壁纸」；选空间时显示「空间缓存」下拉（仅列 `hasLayers` 的候选）；应用/恢复同时处理空间。 |
+
+真机验证（2026-12-10，MIX Fold 3）：
+- **外屏锁屏空间**：折叠态、scope=0、foldDisplay=1，1080×2520 正确挂载；日志 `SPATIAL meta OK layers=2` / `SPATIAL depth OK layers=2` / `SPATIAL 挂载：scope=0 showWhenLocked=true`；画面显示蓝网格背景 + 红色前景圆。
+- **屏幕作用域门控**：把 foldDisplay 改成 0（内屏）后，外屏立即 `SPATIAL 折叠槽位不在当前屏幕 → 停止渲染器`。
+- **深度场路径**：空间 provider 只读 `files/spatial/<key>/layers/depth.png`（不是缓存根目录），测试缓存补到该路径后 `depth OK`。
+
+已知限制 / 待验证：
+- 折叠槽位空间 v1 只支持 **LSPosed 链**；系统壁纸服务模式与四壁纸互斥。
+- 空间缓存需先在「功能 → 空间壁纸」生成；折叠页只列出 `hasLayers` 的候选，不提供生成入口。
+- 外屏桌面 / UI 完整应用流程（选择空间 → 应用 → 晃动确认）尚未走完；已用系统属性验证锁屏作用域与深度渲染。
+- 锁屏画报模式（`MiuiKeyguardPictorialWallpaper`）不走 `FoldWallpaper` 的两个 Anim 渲染器；在画报壁纸生效时，锁屏静态底图可能显示原生图。这是四壁纸 hook 的既有覆盖范围问题，与空间槽位无关。
+- 空间缓存下拉按「缓存 1 / 缓存 2…」显示，未读取原图名称。
+
+### 阶段 8：Alive 壁纸槽位化（2026-12-10）
+
+目标：锁屏槽位可选「Alive 壁纸」（保留 AOD + 锁屏 + 景深主体），桌面仍由该槽位静态图兜底。
+Alive 是 AOD/锁屏/桌面三态链，v1 不做「桌面槽 Alive」；同一时刻仍最多一个效果槽。
+
+| 日期 | 文件 | 修改说明 |
+| --- | --- | --- |
+| 2026-12-10 | `data/FoldControl.kt` | `FoldSlotEffect` 增 `ALIVE`；`FoldSlotState` 增 `aliveId`；`setEffect()` 支持 Alive 卡 id；`apply()` 校验锁屏槽位、卡片可用、AOD 已开启，写 `fold_alive` 属性、重启壁纸进程后经 `WallpaperProc.applyWhenReady` 启用 Alive；`restore()` 同时撤销 Alive。 |
+| 2026-12-10 | `data/FoldAliveControl.kt`（新增） | 槽位 Alive 开关：校验 `AliveStore` 卡片 → 写 `fold_alive_slot/id` → 推 `FoldFlag.PROP_ALIVE` + `AliveFlag.push(scope=LOCK, depth, style, ver, foldDisplay)`；只用于 `slot.isLock`。 |
+| 2026-12-10 | `data/AliveFlag.kt` | 新增 `PROP_FOLD_DISPLAY`（`debug.hyperextreme.alive_fold_display`，-1 普通 / 0 内屏 / 1 外屏）；`push` 增 `foldDisplay` 参数并原子下发。 |
+| 2026-12-10 | `data/FoldFlag.kt` | 新增 `PROP_ALIVE`（`debug.hyperextreme.fold_alive`）与 `pushAlive()`。 |
+| 2026-12-10 | `data/MaskPrefs.kt` | 新增 `KEY_FOLD_ALIVE_SLOT` / `KEY_FOLD_ALIVE_ID` 与读写；与视差/空间/光栅槽位互斥。 |
+| 2026-12-10 | `data/MaskProvider.kt` | `config` 增补折叠 Alive 槽位/卡 id；换壁纸自动关闭与壁纸进程重启收尾时同时清理折叠 Alive。 |
+| 2026-12-10 | `App.kt` | 启动补推 `FoldFlag.pushAlive`；槽位选择 Alive 时经 `WallpaperProc.applyWhenReady` 重新启用；效果优先级 视差 > 空间 > 光栅 > Alive。 |
+| 2026-12-10 | `hook/HookEntry.kt` | Alive 轮询读 `PROP_FOLD_DISPLAY`；当前屏幕不匹配时停止渲染器，屏幕切换时重建；启动日志带 foldDisplay。 |
+| 2026-12-10 | `hook/AliveRenderer.kt` | 启动尺寸改用 `HookRuntime.displayMetrics()`，折叠切换后按新屏幕/新 leash 重建。 |
+| 2026-12-10 | `hook/FoldWallpaper.kt` | 互斥判定豁免折叠 Alive：`fold_alive` 属性（或 Alive 卡 id）非空时不再把 `alive_active` 算作冲突链。 |
+| 2026-12-10 | `ui/FoldWallpaperDetail.kt` | 效果下拉新增「Alive壁纸」；选 Alive 时显示「Alive 卡」下拉（启航/留光）；非锁屏槽位选择 Alive 会提示只支持锁屏；应用前检查 AOD 已开启。 |
+
+真机验证（2026-12-10，MIX Fold 3）：
+- **外屏锁屏 Alive**：折叠态、scope=0、foldDisplay=1，1080×2520 正确挂载；日志 `ALIVE 照片：锁屏 1080×2520` / `ALIVE 首帧完成：1 个挂载目标（锁屏态）` / `ALIVE 挂载：showWhenLocked=true`；画面显示测试卡绿渐变 + 白/红圆。
+- **屏幕作用域门控**：把 foldDisplay 改成 0（内屏）后，外屏立即 `ALIVE 折叠槽位不在当前屏幕 → 停止渲染器`。
+- **AOD**：系统 `doze_always_on=1`，Alive 渲染器正常启动；AOD 实际动画待用户锁屏目视确认。
+
+已知限制 / 待验证：
+- 折叠槽位 Alive v1 **只支持锁屏槽位**（AOD/锁屏）；桌面槽 Alive 留到后续版本。
+- 应用前必须开启系统「息屏显示」；未开启时 `FoldControl.apply` 与 UI 都会拒绝。
+- 关闭折叠 Alive **不走** `AliveControl.disable`（那个会延迟重启 miwallpaper 清残留）；只停渲染器 + 清属性，静态图兜底。若出现残留层，可重启壁纸进程/整机。
+- Alive 卡需先在「功能 → Alive壁纸」创建；折叠页只列出 `usable` 的卡，不提供创建入口。
+- UI 完整应用流程（锁屏槽位 → Alive → 卡 1 → 应用）尚未走完；后端锁屏作用域已用系统属性验证。
+
+### 阶段 9：四槽位独立效果 + 可见槽位路由（2026-12-10）
+
+目标：四个槽位可以各配一种效果（视差/空间/光栅；Alive 仅锁屏），但**只有当前可见槽位**
+真正渲染：内屏/外屏 × 锁屏/桌面。折叠、解锁时由 SystemUI 的路由线程自动停旧启新。
+视差背景的每槽位独立文件留到下一阶段。
+
+| 日期 | 文件 | 修改说明 |
+| --- | --- | --- |
+| 2026-12-10 | `data/FoldControl.kt` | `setEffect()` 不再清空其它槽位（四槽位独立配置）；`apply()` 逐个校验所有效果槽位，重启壁纸进程后调用 `FoldSlotFlag.pushAll`；`restore()` 调用 `FoldSlotFlag.clearAll`。 |
+| 2026-12-10 | `data/FoldSlotFlag.kt`（新增） | 四槽位效果规格通道：`debug.hyperextreme.fold_spec_<slot>` = `none` / `parallax` / `raster|…` / `spatial|…` / `alive|…`；同时写 `fold_multi` 与各链「存在任一槽位使用」标记；支持 `pushAll` / `clearAll`。 |
+| 2026-12-10 | `data/FoldFlag.kt` | 新增 `PROP_SPEC_PREFIX`、`PROP_MULTI`。 |
+| 2026-12-10 | `hook/FoldEffectRouter.kt`（新增） | 250ms 轮询：按 `HookRuntime.isInnerDisplay()` + `KeyguardManager.isKeyguardLocked` 解析可见槽位，读该槽位规格；切换时先停旧链（光栅/空间/Alive + 视差覆盖），再启动新链。SystemUI 是 system uid，直接反射 `SystemProperties.set` 写 `debug.*`，不依赖 App root。 |
+| 2026-12-10 | `hook/ParallaxBg.kt` | 新增运行时槽位覆盖：路由激活时 `active/foldSlot` 由覆盖决定；切到别的效果时 `onFoldRouterForceOff`（强制关闭，不回落普通视差），折叠效果关闭时 `onFoldRouterRelease`（释放覆盖，普通视差可恢复）。 |
+| 2026-12-10 | `hook/HookEntry.kt` | `installSystemUiHooks` 启动 `FoldEffectRouter.start()`。 |
+| 2026-12-10 | `App.kt` | 启动时若折叠四壁纸启用，读取槽位状态并在后台 `FoldSlotFlag.pushAll`，不再按单效果调用各 `FoldXControl.enable`。 |
+| 2026-12-10 | `ui/FoldWallpaperDetail.kt` | 移除「同一时刻最多一个效果」文案与按首个效果槽校验/提示；按钮改为「应用壁纸与效果」，提示已配置效果槽位数量；每个槽位独立选择效果与配置。 |
+
+真机验证（2026-12-10，MIX Fold 3，手动规格 + 真实 UI 状态）：
+- 路由器启动后正确解析 `outer_lock`；设置 `outer_lock` 规格为空间后，`spatial_active=1` / `spatial_key` 正确；
+- 同一槽位切到光栅规格后，`raster_active=1`、`spatial_active=0`；
+- 切到视差规格后，三条重链 active 全部为 0（视差由 SystemUI 内覆盖启动）；
+- 切到 `none` 后全部 active=0；
+- **锁屏/桌面自动切换**：用户在 04:37 解锁外屏，路由器日志 `可见槽位=outer_home → 启动光栅`；04:38 锁屏，自动切回 `outer_lock → 启动空间`；
+- SystemUI 直接写 `debug.*` 属性成功（`alive/spatial/raster` 的 active/key/scope/foldDisplay 均按预期变化）。
+
+已知限制 / 待做：
+- 视差仍使用全局背景（规格暂为 `parallax`）；**每槽位独立视差背景**是下一阶段（已在阶段 12 完成）。
+- 路由器按 `KeyguardManager.isKeyguardLocked` 判断锁屏/桌面；AOD 视为锁屏。特殊锁屏/画报模式需再验证。
+- 切换时先停旧链再启新链，理论上会有 250ms 级空窗（静态图兜底）；后续可做重叠过渡。
+- 测试中的 raster/spatial 规格使用占位 key（素材已清理），只验证路由与属性；完整四效果视觉验证需重新准备素材后走 UI。
+- 锁屏遮罩按内/外屏分别生效尚未实现。
+
+### 阶段 10：锁屏遮罩按内/外屏生效 v1（2026-12-10）
+
+目标：锁屏遮罩替换（subject / subject_mask）可以只作用于内屏或外屏；另一屏保留系统原图。
+v1 不做两套独立素材；`crop_subject` 仍是系统共享文件（见已知限制）。
+
+| 日期 | 文件 | 修改说明 |
+| --- | --- | --- |
+| 2026-12-10 | `data/MaskPrefs.kt` | 新增 `mask_scope`（0 内+外 / 1 仅内 / 2 仅外）与读写；新增 `MASK_SCOPE_*` 常量。 |
+| 2026-12-10 | `data/MaskScopeFlag.kt`（新增） | `debug.hyperextreme.mask_scope` 系统属性；App 设置/启动时推送，AOD 进程读取。 |
+| 2026-12-10 | `hook/HookRuntime.kt` | `desiredBitmap` / `desiredSubject` 开头按 `maskScopeAllows()` 判断当前屏幕；不匹配返回 null，让 hook 放行系统原图。`crop_subject` 读取仍按 isDerived 放行（共享文件限制）。 |
+| 2026-12-10 | `ui/MaskUiState.kt` | 新增 `maskScope` 状态与 `applyMaskScope()`：写 prefs + 推属性 + toast。 |
+| 2026-12-10 | `ui/MaskTabs.kt` | 「锁屏遮罩替换」页的「替换行为」卡新增「生效屏幕」下拉（内屏+外屏 / 仅内屏 / 仅外屏）。 |
+| 2026-12-10 | `App.kt` | 启动补推 `MaskScopeFlag.push(prefs.maskScope)`。 |
+
+已验证：
+- 编译通过；`mask_scope` 属性通道已接上，页面下拉会写 prefs + 属性。
+- 待真机验证：选「仅外屏」后应用遮罩，外屏锁屏主体替换、内屏保持系统原图（需要 AOD 进程加载新模块 + 实际遮罩素材）。
+
+已知限制：
+- `subject` / `subject_mask` 按屏幕生效；`crop_subject` 是系统 `theme_magic` 下的共享文件，仍会被写成同一份。若内/外屏壁纸裁切差异很大，最终渲染层可能仍对不齐；两套独立 `crop_subject` + 读取/切换是下一阶段。
+- 切换「生效屏幕」后需要重新点「立即替换」，hook 才会按新 scope 重写/放行。
+- 变更后 AOD/SystemUI 进程要重启一次才能加载新 `HookRuntime` 代码。
+
+### 阶段 11：锁屏遮罩基准改为折叠锁屏槽（2026-12-10）
+
+用户反馈：锁屏遮罩替换页的「当前壁纸」显示的是旧动漫图，而当前壁纸是纯色四壁纸；
+且页面里不能更换当前壁纸。根因：预览/合成读的是系统模板 `templates/current/wallpaper` 和
+`image/lock_wallpaper.jpg`，不是四壁纸的锁屏槽 `wallpaper4_*_lock.jpg`。
+
+| 日期 | 文件 | 修改说明 |
+| --- | --- | --- |
+| 2026-12-10 | `hook/HookRuntime.kt` | 新增 `foldLockWallpaperFile()`：折叠四壁纸启用时按当前屏幕取 `wallpaper4_inner_lock.jpg` / `wallpaper4_outer_lock.jpg`。`readCurrentWallpaper()` 优先用它合成主体；`pushLockWallpaperThumb()` 优先把它作为遮罩页预览；`syncFiles()` 在折叠基准下跳过系统模板裁切，直接把主体写入 `crop_subject`（锁屏槽图已是显示空间）。 |
+| 2026-12-10 | `ui/MaskTabs.kt` | 「当前壁纸」卡改名「当前锁屏壁纸」，并显示「来自折叠屏四壁纸的锁屏槽 · 点此更换」跳转（折叠启用时）；页面顶部增加用途说明：只替换锁屏景深前景层，不更换壁纸本身。 |
+| 2026-12-10 | `hook/HookRuntime.kt` + `MaskScopeFlag` | 保留阶段 10 的「生效屏幕」作用域：subject/subject_mask 只替换选中屏幕；折叠基准同样按屏幕取锁屏槽图。 |
+
+说明：
+- 遮罩页的「当前锁屏壁纸」不是桌面壁纸。内屏桌面绿色、锁屏红色、外屏锁屏蓝色是四壁纸的四个槽位；
+  遮罩替换只作用于锁屏景深前景，所以基准应是当前屏幕的**锁屏槽**。
+- 页面本身不更换壁纸；需要换锁屏图请从卡片下的「点此更换」进入「折叠屏四壁纸」。
+- 已知限制：`crop_subject` 是系统共享文件；折叠基准下会直接写入当前锁屏槽的主体。两套独立
+  `crop_subject`（内/外屏各一份）仍待后续。
+
+### 阶段 12：每槽位独立视差背景（2026-12-10）
+
+目标：视差不再共用全局 `parallax_bg.png`，四个槽位各自使用自己的静态壁纸作为背景；
+换槽时重新解码，某一槽未就绪时保持该槽静态图，绝不回落到别的槽位或全局背景。
+折叠槽位 v1 只做背景视差，不叠 `crop_subject` 主体（共享文件，可能不属于当前槽）。
+
+| 日期 | 文件 | 修改说明 |
+| --- | --- | --- |
+| 2026-12-10 | `data/MaskProvider.kt` | `parallax/<slot>` 只返回该槽位的 `FoldControl.renderedFile`；渲染图缺失时抛 `FileNotFoundException`，不再回落到全局 `parallax_bg.png`。无槽位路径仍返回全局背景（普通视差）。 |
+| 2026-12-10 | `hook/ParallaxBg.kt` | 背景缓存增加槽位键：`imageSlot` / `desktopBgSlot` / `desktopBgLoadingSlot`；解码按槽位取流。新增 `backdropForSlot(slot)`，锁屏/桌面缓存不跨槽复用；槽位未就绪时返回 null，保持系统静态图。 |
+| 2026-12-10 | `hook/ParallaxBg.kt` | 解码队列改为「单线程 + 最新请求优先」：切换槽位时旧解码结果作废，避免 A 槽的图晚到覆盖 B 槽。 |
+| 2026-12-10 | `hook/ParallaxBg.kt` | 路由异步重读增加代次 `foldRouterGen`：`stopAll` 与 `start` 连续触发时，旧代次结果不再落地。 |
+| 2026-12-10 | `hook/ParallaxBg.kt` | 路由强制关闭/释放时作废背景缓存与正在解码的请求；配合 `fold_multi` 0→1 的过渡态，让换壁纸后重新解码。 |
+| 2026-12-10 | `hook/FoldEffectRouter.kt` | `foldActive=1 && multi=0`（应用壁纸的过渡态）改为强制关闭而非释放，避免普通视差回落到全局背景。 |
+| 2026-12-10 | `hook/ParallaxSubjectLayer.kt` | `attach(..., withSubject)` 与 `subjectEnabled()`；折叠槽位传 `withSubject=false`，跳过 `crop_subject` 主体层；`destroy()` 清空背景/主体位图，防止换壁纸后重挂仍用旧图。 |
+| 2026-12-10 | `hook/ParallaxDesktopLeash.kt` | `ensure(..., withSubject)`；主体模式变化时销毁重建层。 |
+| 2026-12-10 | `hook/ParallaxBg.kt` | 折叠槽位不建 `TYPE_WALLPAPER` 主体窗口（`showWindow = !fold`），避免旧动漫主体叠到四壁纸上。 |
+| 2026-12-10 | `data/FoldParallaxControl.kt` | `isConfigured(ctx, slot)` 改为检查该槽位自己的静态图；不再要求先选全局视差背景。 |
+| 2026-12-10 | `data/FoldControl.kt` | 应用前校验：视差槽位必须有可用的 `renderedPath`，提示改为“还没有静态壁纸，无法作为视差背景”。 |
+| 2026-12-10 | `ui/FoldWallpaperDetail.kt` | 选择视差时按槽位校验，提示视差直接使用该槽位壁纸作为背景。 |
+
+真机验证（2026-12-10，MIX Fold 3，外屏锁屏）：
+- 手动设置 `fold_spec_outer_lock=parallax` 后，路由日志 `可见槽位=outer_lock 规格=parallax`；
+- 解码日志 `视差背景解码：1080x2520 slot=outer_lock p10=#ff1d89e4`，截图锁屏背景为外屏锁屏蓝图；
+- 不再出现旧动漫主体（折叠槽位跳过 `crop_subject`）；
+- Provider 按槽位返回不同图：`outer_lock` 中心 `srgb(29,137,228)`（蓝），`outer_home` 中心 `srgb(253,215,52)`（黄）；
+- 测试后规格已恢复 `none`，锁屏密码设置已恢复。
+- **用户确认（2026-12-10）**：外屏桌面黄色、内屏锁屏红色、内屏桌面绿色均正常；折叠/展开过程中路由日志依次经过
+  `inner_home → inner_lock → outer_lock → outer_home`，四槽位静态壁纸切换正常。
+
+已知限制 / 待验证：
+- 外屏桌面（`outer_home`）运行时的视觉验证需要先解锁；本次设备有安全锁，未强行解锁，已用 provider 分槽取图 + 与 `outer_lock` 相同的解码路径验证。
+- 折叠视差 v1 只动背景，不显示主体；要做“每槽位主体”需要每槽独立的 `crop_subject` 或主体图，后续再做。
+- 内屏两槽（`inner_lock` / `inner_home`）需要在展开态用真实壁纸再走一遍。
+
+### 阶段 13：四槽位效果完整验证（2026-12-10）
+
+目标：用真实运行路径验证「四槽位各配一种效果，只有当前可见槽位生效」：
+- 内屏锁屏 = 光栅；
+- 内屏桌面 = 空间；
+- 外屏锁屏 = Alive；
+- 外屏桌面 = 视差。
+
+测试素材（验证后已删除，不影响用户壁纸）：
+- 光栅组 `1765300000001`：3 张 1080×2520 测试帧，文件名符合 `img_<ts>_<16hex>.jpg`；
+- 空间缓存 `0123456789abcdef`：`layers/layer0.png`（蓝底）、`layers/layer1.png`（黄色前景圆）、
+  `layers/depth.png`、`layers/meta.json`（version 65、layers=2、layerInfo 两项）；
+- Alive 卡 `1796705000001`：锁屏图 `lock_1796705000001_0123456789abcdef.jpg`；
+  **卡 id 必须是纯数字、文件名必须符合 `lock_<ts>_<16hex>.jpg`**，否则 provider 会拒绝。
+
+验证结果（MIX Fold 3，外屏 + 展开内屏）：
+- UI 完整走通：四个槽位分别选「光栅 / 空间 / Alive / 视差」→「应用壁纸与效果」，
+  四条 `debug.hyperextreme.fold_spec_*` 正确写入；应用后四张 `wallpaper4_*.jpg` 仍为原四色；
+  Alive 测试卡最初 id 不符合 provider 白名单，修正素材后通过同一条规格通道完成渲染验证；
+- 外屏桌面：`outer_home` 视差启动，解码 `slot=outer_home p10=#fffdd734`（黄色），
+  截图桌面为黄色四壁纸，无旧主体；
+- 外屏锁屏：`outer_lock` Alive 启动，渲染器日志 `ALIVE 渲染器已启动：key=1796705000001`，
+  截图锁屏为紫色测试卡；同一槽位再切光栅/空间也分别成功（光栅 3 张帧、空间 2 层 + depth OK）；
+- 展开内屏：解锁后路由 `inner_home` 空间启动，日志 `SPATIAL depth OK layers=2`、
+  `渲染器已启动：… 屏幕 1916×2160 … 挂载=桌面/背景`，截图内屏桌面为蓝底 + 黄色前景圆；
+- 内屏锁屏：按电源键后路由 `inner_lock` 光栅启动，日志 `RASTER 渲染器已启动：
+  key=1765300000001 scope=0 图 3 张，屏幕 1916×2160`，截图锁屏为测试光栅帧；
+- 切回 `none` 后三条重链 active 全部归零，内屏锁屏恢复红色静态壁纸。
+
+清理：
+- 测试光栅组/空间缓存/Alive 卡目录已删除；
+- `fold_wallpaper_slots.xml` 四个槽位 effect 已恢复 `NONE`，各效果 id 清空；
+- 四条 `fold_spec_*` 已恢复 `none`；`fold_active=1`、`fold_multi=1`；
+- 测试截图与 `/data/local/tmp` 临时素材已删除；锁屏密码设置已恢复。
+
+已知限制：
+- 本次使用合成测试素材验证渲染链路，真实照片的空间壁纸仍需在「空间壁纸」页生成深度缓存后走同一流程；
+- 内屏/外屏作用域由 `foldDisplay=0/1` + `scope` 双门控制，日志已确认；真实壁纸下的视觉抽查已完成外屏两种、内屏两种；
+- Alive 仍只支持锁屏槽位（AOD/锁屏），桌面槽选择 Alive 会被 UI 与 `FoldControl.apply` 拒绝。
+
+### 阶段 14：1.0.0 发布准备（2026-12-10）
+
+- 将 `cover.png` / `intro.png` / `profile_photo.jpg` 替换为本 fork 自制素材，
+  不再使用上游品牌图；README 的品牌素材说明同步改为自制。
+- README 移除“开发中 / 首个 Release 前复核素材”等发布前占位说明，
+  说明四壁纸与四槽位效果已提供。
+- 版本保持 `versionCode=1` / `versionName=1.0.0`，applicationId
+  `io.github.bemlyav86happy.hyperextreme.fold`，显示名 `HyperExtreme Fold`。
+- 发布签名使用仓库外 `keystore/release.jks` + `keystore.properties`（均在 `.gitignore` 内，
+  不进入源码仓库）；APK 使用该密钥签名，源码与 APK 对应同一 commit。
+- 首次 Release 的源码提交、Tag 与 APK 资产在发布时生成；APK 不入库，只挂 GitHub Release。
+
+未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、`MIT_License.md`、`ui/MaskTabs.kt` 的 `OpenSourceLicenses` 清单、`proguard-rules.pro`、`META-INF/xposed/*`。

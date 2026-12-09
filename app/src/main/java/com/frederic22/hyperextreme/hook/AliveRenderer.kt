@@ -68,7 +68,7 @@ internal object AliveRenderer {
      * [AliveGlCore.stateFor] 读 `aodCenterY` 即可重新启用。
      */
     private const val AOD_CLOCK_FOLLOW = false
-    private const val AUTHORITY = "com.frederic22.hyperextreme.provider"
+    private const val AUTHORITY = "io.github.bemlyav86happy.hyperextreme.fold.provider" // MODIFIED(2026-12-08, 0xav10086) 跟随 applicationId
 
     /**
      * 留光的取景框高度 / 屏高（`LIUGUANG_FRAG` 的 `uContentZoom`）。
@@ -487,7 +487,7 @@ internal object AliveRenderer {
         appCtx = ctx.applicationContext ?: ctx
         // Choreographer 绑定**当前线程**的 Looper —— 这里已经在 GL 线程上（start 是 post 进来的）
         choreographer = runCatching { Choreographer.getInstance() }.getOrNull()
-        val dm = android.content.res.Resources.getSystem().displayMetrics
+        val dm = HookRuntime.displayMetrics()
         screenW = dm.widthPixels
         screenH = dm.heightPixels
         expandedScale = AliveGlCore.expandedScale(screenW, screenH)

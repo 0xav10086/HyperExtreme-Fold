@@ -23,6 +23,7 @@ internal enum class WallpaperChain {
     SPATIAL,
     RASTER,
     ALIVE,
+    FOLD,
 }
 
 /** 同一条链的两种挂载方式（只有空间 / 光栅有；视差只有 hook 一条）。 */
@@ -43,11 +44,15 @@ internal data class RunningWallpaper(
             WallpaperChain.SPATIAL -> "空间壁纸"
             WallpaperChain.RASTER -> "光栅壁纸"
             WallpaperChain.ALIVE -> "Alive壁纸"
+            WallpaperChain.FOLD -> "折叠屏四壁纸"
         }
 }
 
 /**
  * 壁纸链互斥检测（2026-11-04）。
+ *
+ * MODIFIED(2026-12-08, 0xav10086)：新增 FOLD（折叠屏四壁纸）链 —— 与视差/空间/光栅/Alive
+ * 同样互斥：其它链生效时四壁纸 hook 放行，四壁纸生效时其它页面提示关闭。详见 MODIFICATIONS.md。
  *
  * ## 为什么需要
  *
@@ -56,6 +61,7 @@ internal data class RunningWallpaper(
  * * 空间页不知道光栅；
  * * 光栅页什么都不知道；
  * * 三条链都各自新增了「系统壁纸服务」模式，也都没互相检测。
+ * * 折叠屏四壁纸直接替换静态渲染器的 getBitmap，与上面的覆盖链同样互相冲突。
  *
  * ## 判据（都是"真的在跑"，不是"开关开着"）
  *
@@ -86,7 +92,10 @@ internal object WallpaperConflict {
     private fun detect(ctx: Context, parallaxActive: Boolean): List<RunningWallpaper> {
         val prefs = MaskPrefs(ctx)
         val out = ArrayList<RunningWallpaper>(4)
-        if (parallaxActive) {
+        // 槽位化 v1（2026-12-09, 0xav10086）：折叠屏四壁纸的某个槽位可以选择视差效果。
+        // 此时视差是四壁纸的**子效果**，不是竞争链 —— 不能把它算成「另一条正在运行的链」。
+        val foldSlotParallax = prefs.foldParallaxSlot.isNotEmpty() && prefs.foldActive
+        if (parallaxActive && !foldSlotParallax) {
             out.add(RunningWallpaper(WallpaperChain.PARALLAX, WallpaperMode.HOOK))
         }
         if (prefs.spatialActive) {
@@ -106,6 +115,10 @@ internal object WallpaperConflict {
         // Alive 只有 HOOK 一条链（要 AOD 动画，系统壁纸服务那条路做不了）。
         if (prefs.aliveActiveId.isNotEmpty()) {
             out.add(RunningWallpaper(WallpaperChain.ALIVE, WallpaperMode.HOOK))
+        }
+        // 折叠屏四壁纸（2026-12-08, 0xav10086）：只有 HOOK 一条链，判据就是开关。
+        if (prefs.foldActive) {
+            out.add(RunningWallpaper(WallpaperChain.FOLD, WallpaperMode.HOOK))
         }
         return out
     }
@@ -177,6 +190,8 @@ internal object WallpaperConflict {
                 RasterControl.disable(ctx, null)
             }
             WallpaperChain.ALIVE -> AliveControl.disable(ctx, null)
+            // 折叠屏四壁纸的"关闭" = 关开关（hook 放行即回原生；文件留着，重新打开即恢复）。
+            WallpaperChain.FOLD -> MaskPrefs(ctx).setFoldActive(false)
         }
     }
 
@@ -187,6 +202,7 @@ internal object WallpaperConflict {
             WallpaperChain.SPATIAL -> "空间壁纸"
             WallpaperChain.RASTER -> "光栅壁纸"
             WallpaperChain.ALIVE -> "Alive壁纸"
+            WallpaperChain.FOLD -> "折叠屏四壁纸"
         }
         return "当前${other.label}已生效，应用${selfLabel}需先关闭"
     }

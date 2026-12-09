@@ -170,6 +170,7 @@ internal object HomeCover {
      * | 光栅 | `SERVICE` → [RasterServiceTarget.readKey]；`HOOK` → [MaskPrefs.rasterActiveId] | `RasterGroup.homeCoverFile` |
      * | Alive | 只有 HOOK → [MaskPrefs.aliveActiveId] | `AliveItem.coverFile` |
      * | 视差 | —— | 不参与（用户 2026-11-25 明确「视差不管了」） |
+     * | 折叠屏四壁纸 | —— | 不参与（用户设的四张图各自显示，无"正在应用"的聚合封面；2026-12-08, 0xav10086） |
      *
      * ⚠️ **必须按 mode 分支读 id**：空间 / 光栅在 SERVICE 模式下**不写 prefs**
      * （见 `RasterWallpaperPage.applyGroupNow` 的注释「真值在壁纸进程」），
@@ -214,6 +215,9 @@ internal object HomeCover {
                     if (id.isEmpty()) return@runCatching null
                     AliveStore.list(ctx).firstOrNull { it.id == id }?.coverFile
                 }
+
+                // 折叠屏四壁纸（2026-12-08, 0xav10086）：与视差同语义，不参与封面聚合。
+                WallpaperChain.FOLD -> null
             }
         }.getOrNull()
     }

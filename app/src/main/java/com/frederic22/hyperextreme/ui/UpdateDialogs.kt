@@ -14,14 +14,12 @@ import com.frederic22.hyperextreme.data.UpdateChecker
 import top.yukonga.miuix.kmp.theme.LocalDismissState
 
 /**
- * 「模块发布页」的三项（顺序 = 弹窗里的显示顺序，用户 2026-11-16 指定）。
+ * 「模块发布页」入口（fork 只有 GitHub Release 一项）。
  *
- * 链接写死在 [UpdateChecker] 里 —— 用户明确「GitHub 与网盘的链接不会换，写在模块内就行」，
- * 所以不走 Gitee 配置，省掉一个可能不同步的字段。
+ * MODIFIED(2026-12-08, 0xav10086)：删除上游夸克/百度网盘两项，链接改指本 fork
+ * 仓库 https://github.com/0xav10086/HyperExtreme-Fold/releases。详见 MODIFICATIONS.md。
  */
 internal val ReleaseEntries = listOf(
-    "打开夸克网盘" to UpdateChecker.RELEASE_QUARK,
-    "打开百度网盘" to UpdateChecker.RELEASE_BAIDU,
     "打开Github Release" to UpdateChecker.RELEASE_GITHUB,
 )
 
@@ -30,8 +28,8 @@ internal val ReleaseEntries = listOf(
  *
  * 正文是用户给的原话模板：`v{versionName}({versionCode})已发布，点击“确认”打开模块发布页。`
  *
- * 点「确认」不直接跳转，而是再弹一个「选择平台」（[PlatformDialog]，三个网盘 / GitHub）——
- * 因为大陆用户多半要走网盘，GitHub 反而可能打不开。
+ * 点「确认」不直接跳转，而是再弹一个「选择平台」（[PlatformDialog]，本 fork 只有 GitHub
+ * Release 一项）。
  *
  * 结构照 [FeatureConflictDialog]：`WindowDialog` 的官方 `summary` 位 + `SpaceBetween` 两个按钮。
  */

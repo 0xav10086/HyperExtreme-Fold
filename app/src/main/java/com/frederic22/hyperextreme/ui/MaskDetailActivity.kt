@@ -296,6 +296,7 @@ internal fun MaskDetailScreen(page: DetailPage, onClose: () -> Unit) {
                     DetailPage.SystemUi -> "系统界面"
                     DetailPage.LogoAdjust -> "设置"
                     DetailPage.Licenses -> "第三方许可证"
+                    DetailPage.FoldWallpaper -> "折叠屏四壁纸"
                 },
                 onBack = onClose,
                 onRestartAod = { askRestartAod = true },
@@ -372,6 +373,8 @@ internal fun MaskDetailScreen(page: DetailPage, onClose: () -> Unit) {
                     DetailPage.SystemUi -> SystemUiDetail(state)
                     DetailPage.LogoAdjust -> LogoAdjustDetail(state)
                     DetailPage.Licenses -> LicensesDetail()
+                    // 折叠屏四壁纸（2026-12-08, 0xav10086）
+                    DetailPage.FoldWallpaper -> FoldWallpaperDetail(state)
                 }
             }
         }

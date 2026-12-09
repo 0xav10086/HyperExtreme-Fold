@@ -73,6 +73,15 @@ object RasterFlag {
     /** 渲染器是否**真的**在跑（1 = 已挂上并出过帧）。排查「点了应用但没反应」用。 */
     const val PROP_RENDERING = "debug.hyperextreme.raster_rendering"
 
+    /**
+     * 折叠槽位光栅的屏幕作用域（2026-12-09, 0xav10086）：
+     * `-1` = 不启用折叠作用域（普通光栅）；`0` = 仅内屏；`1` = 仅外屏。
+     *
+     * 轮询线程按当前 display 0 宽度判断内/外屏；不匹配时停止渲染器，
+     * 折叠切换后自动重建（屏幕尺寸 / 壁纸 leash 都会变）。
+     */
+    const val PROP_FOLD_DISPLAY = "debug.hyperextreme.raster_fold_display"
+
     /** 异步写属性；root 不可用时静默失败（界面状态仍然正确，只是不生效）。 */
     fun push(
         active: Boolean,
@@ -84,6 +93,8 @@ object RasterFlag {
         settle: Boolean = true,
         /** 「左右镜像展示」（2026-11-13，组级）：默认开 = 加这个选项之前的行为。 */
         mirror: Boolean = true,
+        /** 折叠槽位屏幕作用域：-1 = 普通光栅；0 = 仅内屏；1 = 仅外屏（2026-12-09）。 */
+        foldDisplay: Int = -1,
     ) {
         val script = "setprop $PROP_ACTIVE ${if (active) 1 else 0}; " +
             "setprop $PROP_KEY ${key.orEmpty()}; " +
@@ -92,7 +103,8 @@ object RasterFlag {
             "setprop $PROP_PAN_DEG $panDeg; " +
             "setprop $PROP_TRANSITION ${transition.coerceIn(0, MaskPrefs.RASTER_TRANSITION_MAX)}; " +
             "setprop $PROP_SETTLE ${if (settle) 1 else 0}; " +
-            "setprop $PROP_MIRROR ${if (mirror) 1 else 0}"
+            "setprop $PROP_MIRROR ${if (mirror) 1 else 0}; " +
+            "setprop $PROP_FOLD_DISPLAY ${foldDisplay.coerceIn(-1, 1)}"
         Thread {
             val r = runCatching { RootShell.run(script) }.getOrNull()
             if (r == null || !r.ok) {

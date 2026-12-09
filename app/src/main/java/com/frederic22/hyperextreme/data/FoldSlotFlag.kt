@@ -1,0 +1,124 @@
+package com.frederic22.hyperextreme.data
+
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 0xav10086
+//
+// 四槽位独立效果规格（2026-12-10, 0xav10086）。
+// App 把四个槽位的效果编码成 debug.hyperextreme.fold_spec_<slot> 系统属性；
+// SystemUI 侧的 FoldEffectRouter 按「当前可见槽位」选择并启动对应效果。
+// 规格格式（| 分隔）：
+//   none
+//   parallax
+//   raster|<组id>|<mirror 0/1>|<panDeg>|<transition>|<settle 0/1>
+//   spatial|<缓存key>|<crop>|<lockDepth 0/1>
+//   alive|<卡id>|<style>|<ver>|<depth 0/1>
+
+import android.content.Context
+import com.frederic22.hyperextreme.spatial.SpatialCrop
+import java.io.File
+
+internal object FoldSlotFlag {
+
+    fun specProp(slot: FoldSlot): String = FoldFlag.PROP_SPEC_PREFIX + slot.key
+
+    /** 把一个槽位编码成规格字符串；配置不可用返回 null。 */
+    private fun buildSpec(ctx: Context, slot: FoldSlot, state: FoldSlotState): String? {
+        val prefs = MaskPrefs(ctx)
+        return when (state.effect) {
+            FoldSlotEffect.NONE -> "none"
+            FoldSlotEffect.PARALLAX -> "parallax"
+            FoldSlotEffect.RASTER -> {
+                val id = state.rasterGroupId.orEmpty()
+                val group = RasterStore.load(File(RasterStore.root(ctx), id)) ?: return null
+                "raster|$id|${if (group.mirror) 1 else 0}|${prefs.rasterMaxAngle}|" +
+                    "${prefs.rasterTransition}|${if (prefs.rasterSettle) 1 else 0}"
+            }
+            FoldSlotEffect.SPATIAL -> {
+                val key = state.spatialKey.orEmpty()
+                if (key.isEmpty()) return null
+                "spatial|$key|${SpatialCrop.encodeProp(SpatialCrop.read(ctx, key))}|" +
+                    if (prefs.spatialLockDepth) "1" else "0"
+            }
+            FoldSlotEffect.ALIVE -> {
+                if (!slot.isLock) return null
+                val id = state.aliveId.orEmpty()
+                val item = AliveStore.list(ctx, prefs.aliveGroupOrder)
+                    .firstOrNull { it.id == id && it.usable } ?: return null
+                val depth = prefs.aliveLockDepth &&
+                    (item.lockSubject != null || item.lockMask != null)
+                "alive|$id|${item.style}|${item.imageVer}|${if (depth) 1 else 0}"
+            }
+        }
+    }
+
+    /**
+     * 推送四个槽位的效果规格（IO 线程调用，root）。
+     *
+     * 同时更新：
+     * - `parallax_bg_active`（任一槽位用视差 ⇒ true）；
+     * - `FoldFlag` 各链的「存在任一槽位使用」标记（给 miwallpaper 侧豁免互斥）。
+     */
+    fun pushAll(ctx: Context, states: Map<FoldSlot, FoldSlotState>): Result<Unit> {
+        val specs = LinkedHashMap<FoldSlot, String>(FoldSlot.entries.size)
+        for (slot in FoldSlot.entries) {
+            val state = states[slot] ?: FoldSlotState()
+            val spec = buildSpec(ctx, slot, state)
+                ?: return Result.failure(
+                    IllegalStateException("${slot.title}的效果配置不可用"),
+                )
+            specs[slot] = spec
+        }
+        val anyParallax = states.values.any { it.effect == FoldSlotEffect.PARALLAX }
+        val anyRaster = states.values.any { it.effect == FoldSlotEffect.RASTER }
+        val anySpatial = states.values.any { it.effect == FoldSlotEffect.SPATIAL }
+        val anyAlive = states.values.any { it.effect == FoldSlotEffect.ALIVE }
+
+        MaskPrefs(ctx).setParallaxBgActive(anyParallax)
+
+        val script = buildString {
+            appendLine("set -e")
+            specs.forEach { (slot, spec) ->
+                appendLine("setprop ${specProp(slot)} ${quote(spec)}")
+            }
+            appendLine("setprop ${FoldFlag.PROP_MULTI} 1")
+            appendLine("setprop ${FoldFlag.PROP_PARALLAX} ${if (anyParallax) 1 else 0}")
+            appendLine("setprop ${FoldFlag.PROP_RASTER} ${if (anyRaster) 1 else 0}")
+            appendLine("setprop ${FoldFlag.PROP_SPATIAL} ${if (anySpatial) 1 else 0}")
+            appendLine("setprop ${FoldFlag.PROP_ALIVE} ${if (anyAlive) 1 else 0}")
+            appendLine("echo FOLD_SPEC_OK")
+        }
+        val result = RootShell.run(script, timeoutSeconds = 60)
+        if (!result.ok || !result.output.contains("FOLD_SPEC_OK")) {
+            return Result.failure(
+                IllegalStateException("写入槽位效果失败（${result.exitCode}）：${result.output}"),
+            )
+        }
+        return Result.success(Unit)
+    }
+
+    /** 清空四个槽位的效果规格（恢复原生/关闭效果时调用）。 */
+    fun clearAll(ctx: Context): Result<Unit> {
+        MaskPrefs(ctx).setParallaxBgActive(false)
+        val script = buildString {
+            appendLine("set -e")
+            for (slot in FoldSlot.entries) {
+                appendLine("setprop ${specProp(slot)} none")
+            }
+            appendLine("setprop ${FoldFlag.PROP_MULTI} 0")
+            appendLine("setprop ${FoldFlag.PROP_PARALLAX} 0")
+            appendLine("setprop ${FoldFlag.PROP_RASTER} 0")
+            appendLine("setprop ${FoldFlag.PROP_SPATIAL} 0")
+            appendLine("setprop ${FoldFlag.PROP_ALIVE} 0")
+            appendLine("echo FOLD_SPEC_CLEAR")
+        }
+        val result = RootShell.run(script, timeoutSeconds = 60)
+        if (!result.ok || !result.output.contains("FOLD_SPEC_CLEAR")) {
+            return Result.failure(
+                IllegalStateException("清空槽位效果失败（${result.exitCode}）：${result.output}"),
+            )
+        }
+        return Result.success(Unit)
+    }
+
+    private fun quote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+}

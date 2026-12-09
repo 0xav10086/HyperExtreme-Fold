@@ -51,7 +51,7 @@ import com.frederic22.hyperextreme.data.AliveFlag
  */
 internal object AliveOverlay {
 
-    private const val AUTHORITY = "com.frederic22.hyperextreme.provider"
+    private const val AUTHORITY = "io.github.bemlyav86happy.hyperextreme.fold.provider" // MODIFIED(2026-12-08, 0xav10086) 跟随 applicationId
     private const val ID_DEDUCTED = "deducted_image_view"
     private const val SYSTEMUI_PKG = "com.android.systemui"
 

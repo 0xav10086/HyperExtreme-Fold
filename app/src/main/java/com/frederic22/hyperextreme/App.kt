@@ -6,7 +6,11 @@ import android.os.SystemClock
 import com.frederic22.hyperextreme.data.AliveControl
 import com.frederic22.hyperextreme.data.AliveFlag
 import com.frederic22.hyperextreme.data.AodState
+import com.frederic22.hyperextreme.data.FoldControl
+import com.frederic22.hyperextreme.data.FoldFlag
+import com.frederic22.hyperextreme.data.FoldSlotFlag
 import com.frederic22.hyperextreme.data.MaskPrefs
+import com.frederic22.hyperextreme.data.MaskScopeFlag
 import com.frederic22.hyperextreme.data.MaskStore
 import com.frederic22.hyperextreme.data.ParallaxCoverFlag
 import com.frederic22.hyperextreme.data.ParallaxFeed
@@ -72,6 +76,8 @@ class App : Application() {
             // **必须传 cover && active**：miwallpaper 侧的 ParallaxDesktopGuard 只读这个属性，
             // 它要的是「桌面层级最终是否生效」，不是单独的覆盖选项。
             ParallaxCoverFlag.push(prefs.parallaxCoverDesktop && prefs.parallaxBgActive)
+            // 锁屏遮罩替换的生效屏幕（2026-12-10, 0xav10086）：属性不持久化，启动补推。
+            MaskScopeFlag.push(prefs.maskScope)
             // 「空间壁纸」开关的系统属性同步（同上：debug.* 属性不持久化，重启后靠这里补回）。
             // SystemUI 侧读 prefs 不可靠（陈旧快照 + openRemoteFile 读不到），只认这两个属性。
             // 「显示区域」也要一起补推：渲染器在 SystemUI 进程读不到模块的 crop.json，
@@ -117,6 +123,17 @@ class App : Application() {
             // settings / updater 进程里的 hook 只认属性（读不到模块私有 prefs），
             // `debug.*` 不持久化 ⇒ 每次启动都要补回，否则重开机后换过的 logo 会打回原版。
             LogoFlag.push(prefs.logoSettingsOn, prefs.logoUpdaterOn, prefs.logoDimen)
+            // 「折叠屏四壁纸」（2026-12-08, 0xav10086）：属性不持久化，重启后靠这里补回；
+            // hook 侧只认 debug.hyperextreme.fold_active（remote prefs 是陈旧快照）。
+            FoldFlag.push(prefs.foldActive)
+            // 四槽位独立效果（2026-12-10, 0xav10086）：属性不持久化；
+            // 启动时从槽位状态重建四个规格，SystemUI 侧路由按当前可见槽位启动对应效果。
+            if (prefs.foldActive) {
+                val foldStates = FoldControl.loadStates(this)
+                Thread {
+                    runCatching { FoldSlotFlag.pushAll(this, foldStates) }
+                }.apply { isDaemon = true }.start()
+            }
             // 开关开着但图可能失效（重装/换图）——启动时再推一次给 miwallpaper。
             if (prefs.parallaxCoverDesktop) {
                 Thread { runCatching { ParallaxFeed.push(this) } }.apply { isDaemon = true }.start()

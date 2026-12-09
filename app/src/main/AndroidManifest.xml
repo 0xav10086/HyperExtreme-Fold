@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  MODIFIED(2026-12-08, 0xav10086): 本文件基于上游 HyperExtreme（22Frederic）修改。
+    applicationId 改为 io.github.bemlyav86happy.hyperextreme.fold；三个 provider 的 authority
+    改用 ${applicationId} 占位（与代码中 AicrProtocol.AUTHORITY / MaskProvider.AUTHORITY /
+    XposedProvider.AUTHORITY 的字面值一致）。详见仓库根 MODIFICATIONS.md。
+-->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
@@ -13,7 +19,7 @@
     <!-- 「视差效果覆盖桌面」第二步：把「背景 + 主体」合成图设为系统桌面壁纸（2026-10-21）。
          SET_WALLPAPER 是 normal 权限，安装即授予，不会弹授权框。 -->
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
-    <!-- 检查更新（2026-11-16）：只用于 GET 一次 Gitee 的 UPDATE.json（GitHub 仅兜底）。
+    <!-- 检查更新：只用于 GET 一次本 fork 仓库的 releases/latest（302 Location）。
          **不上传任何信息、不请求任何第三方统计**。normal 权限，安装即授予。 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
@@ -61,7 +67,7 @@
         -->
         <provider
             android:name=".aicr.AicrFileProvider"
-            android:authorities="com.frederic22.hyperextreme.aicr"
+            android:authorities="${applicationId}.aicr"
             android:exported="false"
             android:grantUriPermissions="true" />
 
@@ -119,6 +125,16 @@
             android:theme="@style/Theme.MaskSwap" />
 
         <!--
+          「折叠屏四壁纸」裁剪页（2026-12-08, 0xav10086）：同一套独立 Activity 转场。
+          - exported=false：只由折叠屏四壁纸页内部拉起；
+          - theme 与二级页同一套（深色下系统栏图标才看得见）。
+        -->
+        <activity
+            android:name=".ui.FoldCropActivity"
+            android:exported="false"
+            android:theme="@style/Theme.MaskSwap" />
+
+        <!--
           「自定义背景 · 显示区域调整」（2026-11-27）：同一套骨架、平面预览口径。
           - exported=false：只由设置页内部拉起；
           - theme 与显示区域页一致（深色下系统栏图标才看得见）。
@@ -144,7 +160,7 @@
         -->
         <provider
             android:name=".data.MaskProvider"
-            android:authorities="com.frederic22.hyperextreme.provider"
+            android:authorities="${applicationId}.provider"
             android:exported="true"
             android:grantUriPermissions="true" />
 
@@ -154,7 +170,7 @@
         -->
         <provider
             android:name="io.github.libxposed.service.XposedProvider"
-            android:authorities="com.frederic22.hyperextreme.XposedService"
+            android:authorities="${applicationId}.XposedService"
             android:exported="true" />
 
         <!--

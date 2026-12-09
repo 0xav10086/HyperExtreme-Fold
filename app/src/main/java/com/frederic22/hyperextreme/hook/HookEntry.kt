@@ -1,5 +1,9 @@
 package com.frederic22.hyperextreme.hook
 
+// MODIFIED(2026-12-08, 0xav10086): MODULE_PACKAGE 与 BUILD_TAG 跟随 fork 身份
+// （applicationId = io.github.bemlyav86happy.hyperextreme.fold）。其余基于上游
+// HyperExtreme（22Frederic，AGPL-3.0）不变。详见 MODIFICATIONS.md。
+
 import android.content.Context
 import android.os.Bundle
 import android.util.Log
@@ -110,6 +114,9 @@ class HookEntry : XposedModule() {
             // **关掉系统对壁纸 leash 的 zoom-out**（2026-11-15）：它只缩放我们这些 leash 子层，
             // 系统壁纸自己有 `Wallpaper Transform wrapper` 补偿 ⇒ 真机「进桌面时有轻微摆动缩放」。
             guard("壁纸 zoom-off") { WallpaperZoomOff.install(this, param.classLoader) }
+            // 折叠屏四壁纸（2026-12-08, 0xav10086）：静态渲染器 getBitmap 换成
+            // wallpaper4_*.jpg；功能关闭/与其它壁纸链冲突/文件缺失时一律回退原生。
+            guard("折叠屏四壁纸") { FoldWallpaper.install(this, param.classLoader) }
             return
         }
         if (param.packageName == AICR_PACKAGE) {
@@ -326,6 +333,8 @@ class HookEntry : XposedModule() {
         Thread {
             var lastKey: String? = null
             var lastScope = Int.MIN_VALUE
+            // 折叠槽位屏幕作用域：-1 = 普通空间；0 = 仅内屏；1 = 仅外屏（2026-12-10）。
+            var lastFoldDisplay = Int.MIN_VALUE
             var ctxWarn = 0
             var tick = 0
             // 上次尝试启动的时刻（2026-11-14 自愈 + 3s 退避）
@@ -365,12 +374,43 @@ class HookEntry : XposedModule() {
                     else (HookRuntime.remoteBoolean(MaskPrefs.KEY_SPATIAL_ACTIVE) ?: false)
                     val key = if (propKey.isNotEmpty()) propKey
                     else HookRuntime.remoteString(MaskPrefs.KEY_SPATIAL_KEY).orEmpty()
+                    // 折叠槽位屏幕作用域（2026-12-10）：-1 普通；0 仅内屏；1 仅外屏。
+                    val foldDisplay = HookRuntime.systemProperty(
+                        com.frederic22.hyperextreme.data.SpatialFlag.PROP_FOLD_DISPLAY,
+                    ).trim().toIntOrNull()?.coerceIn(-1, 1) ?: -1
+                    val currentInner = HookRuntime.isInnerDisplay()
+                    val displayOk = foldDisplay < 0 || (foldDisplay == 0) == currentInner
                     if (tick <= 3 || tick % 60 == 0) {
                         HookRuntime.log(
                             "SPATIAL 轮询 tick=$tick prop=[$propActive/$propKey/$propScope] ⇒ " +
-                                "active=$active key=$key scope=$scope last=$lastKey/$lastScope",
+                                "active=$active key=$key scope=$scope foldDisplay=$foldDisplay " +
+                                "last=$lastKey/$lastScope",
                         )
                     }
+                    // 折叠槽位：当前不在目标屏幕 → 先停掉渲染器；切到目标屏后由下面的
+                    // start 逻辑按新屏幕尺寸 / 新壁纸 leash 重建（2026-12-10, 0xav10086）。
+                    if (!displayOk) {
+                        if (lastKey != null) {
+                            HookRuntime.log(
+                                "SPATIAL 折叠槽位不在当前屏幕（foldDisplay=$foldDisplay " +
+                                    "inner=$currentInner）→ 停止渲染器",
+                            )
+                            SpatialRenderer.stop()
+                            lastKey = null
+                            lastScope = Int.MIN_VALUE
+                        }
+                        lastFoldDisplay = foldDisplay
+                        continue
+                    }
+                    if (lastFoldDisplay != foldDisplay && lastKey != null) {
+                        HookRuntime.log(
+                            "SPATIAL 折叠槽位屏幕切换（$lastFoldDisplay → $foldDisplay）→ 重建渲染器",
+                        )
+                        SpatialRenderer.stop()
+                        lastKey = null
+                        lastScope = Int.MIN_VALUE
+                    }
+                    lastFoldDisplay = foldDisplay
                     // ⚠️ **MC 让路必须排在最前**（v1.22.100）：从前这一支写在
                     // `active && key` 之后，壁纸只要开着第一支就永远命中 ⇒ 让路分支
                     // 一次都进不去（真机日志：`SPATIAL MC 全屏封面` 0 次）。
@@ -401,7 +441,10 @@ class HookEntry : XposedModule() {
                         if (key != lastKey || scope != lastScope) {
                             val ctx = HookRuntime.appContext()
                             if (ctx != null) {
-                                HookRuntime.log("SPATIAL 开关=开 key=$key scope=$scope → 启动渲染器")
+                                HookRuntime.log(
+                                    "SPATIAL 开关=开 key=$key scope=$scope " +
+                                        "foldDisplay=$foldDisplay → 启动渲染器",
+                                )
                                 SpatialRenderer.start(ctx, key, scope)
                                 lastKey = key
                                 lastScope = scope
@@ -429,6 +472,8 @@ class HookEntry : XposedModule() {
         Thread {
             var lastKey: String? = null
             var lastScope = Int.MIN_VALUE
+            // 折叠槽位屏幕作用域：-1 = 普通光栅；0 = 仅内屏；1 = 仅外屏（2026-12-09）。
+            var lastFoldDisplay = Int.MIN_VALUE
             var tick = 0
             // 上次尝试启动的时刻（2026-11-14 自愈 + 3s 退避）
             var lastStartAt = 0L
@@ -459,6 +504,12 @@ class HookEntry : XposedModule() {
                     val scope = HookRuntime.systemProperty(
                         com.frederic22.hyperextreme.data.RasterFlag.PROP_SCOPE,
                     ).trim().toIntOrNull()?.takeIf { it in 0..2 } ?: MaskPrefs.SPATIAL_SCOPE_LOCK
+                    // 折叠槽位屏幕作用域（2026-12-09）：-1 普通；0 仅内屏；1 仅外屏。
+                    val foldDisplay = HookRuntime.systemProperty(
+                        com.frederic22.hyperextreme.data.RasterFlag.PROP_FOLD_DISPLAY,
+                    ).trim().toIntOrNull()?.coerceIn(-1, 1) ?: -1
+                    val currentInner = HookRuntime.isInnerDisplay()
+                    val displayOk = foldDisplay < 0 || (foldDisplay == 0) == currentInner
                     // ⚠️ 只盯这两项；`PROP_PAN_DEG` 不进实时通道（改角度会跳图，用户定维持下一次生效）。
                     val style = HookRuntime.systemProperty(
                         com.frederic22.hyperextreme.data.RasterFlag.PROP_TRANSITION,
@@ -484,6 +535,31 @@ class HookEntry : XposedModule() {
                                 "last=$lastKey/$lastScope",
                         )
                     }
+                    // 折叠槽位：当前不在目标屏幕 → 先停掉渲染器；切到目标屏后由下面的
+                    // start 逻辑按新屏幕尺寸 / 新壁纸 leash 重建（2026-12-09, 0xav10086）。
+                    if (!displayOk) {
+                        if (lastKey != null) {
+                            HookRuntime.log(
+                                "RASTER 折叠槽位不在当前屏幕（foldDisplay=$foldDisplay " +
+                                    "inner=$currentInner）→ 停止渲染器",
+                            )
+                            RasterRenderer.stop()
+                            lastKey = null
+                            lastScope = Int.MIN_VALUE
+                        }
+                        lastFoldDisplay = foldDisplay
+                        continue
+                    }
+                    // 屏幕作用域切换（内屏 ⇄ 外屏）⇒ 旧层的父子关系/尺寸都已变，必须重建。
+                    if (lastFoldDisplay != foldDisplay && lastKey != null) {
+                        HookRuntime.log(
+                            "RASTER 折叠槽位屏幕切换（$lastFoldDisplay → $foldDisplay）→ 重建渲染器",
+                        )
+                        RasterRenderer.stop()
+                        lastKey = null
+                        lastScope = Int.MIN_VALUE
+                    }
+                    lastFoldDisplay = foldDisplay
                     // ⚠️ **MC 让路必须排在最前**（v1.22.100，同上面空间那条）
                     if (Coexist.musicCoverOn) {
                         // **只淡锁屏份，不停渲染器**（v1.22.105）
@@ -536,6 +612,8 @@ class HookEntry : XposedModule() {
         Thread {
             var lastKey: String? = null
             var lastScope = Int.MIN_VALUE
+            // 折叠槽位屏幕作用域：-1 = 普通 Alive；0 = 仅内屏；1 = 仅外屏（2026-12-10）。
+            var lastFoldDisplay = Int.MIN_VALUE
             // 息屏样式（0 启航 / 1 留光）：渲染器只在 `startInternal` 里读一次，
             // 样式一变必须重启，否则实机还画着上一种（2026-11-09 真机：
             // 「aod 不显示相卡，缩放完还有启航晃一下」= 还在按 style=0 画球）。
@@ -598,12 +676,47 @@ class HookEntry : XposedModule() {
                     val ver = HookRuntime.systemProperty(
                         com.frederic22.hyperextreme.data.AliveFlag.PROP_VER,
                     ).trim()
+                    // 折叠槽位屏幕作用域（2026-12-10）：-1 普通；0 仅内屏；1 仅外屏。
+                    val foldDisplay = HookRuntime.systemProperty(
+                        com.frederic22.hyperextreme.data.AliveFlag.PROP_FOLD_DISPLAY,
+                    ).trim().toIntOrNull()?.coerceIn(-1, 1) ?: -1
+                    val currentInner = HookRuntime.isInnerDisplay()
+                    val displayOk = foldDisplay < 0 || (foldDisplay == 0) == currentInner
                     if (tick <= 3 || tick % 60 == 0) {
                         HookRuntime.log(
                             "ALIVE 轮询 tick=$tick active=$active key=$key scope=$scope " +
-                                "style=$style ver=$ver last=$lastKey/$lastScope/$lastStyle/$lastVer",
+                                "style=$style ver=$ver foldDisplay=$foldDisplay " +
+                                "last=$lastKey/$lastScope/$lastStyle/$lastVer",
                         )
                     }
+                    // 折叠槽位：当前不在目标屏幕 → 先停掉渲染器；切到目标屏后由下面的
+                    // start 逻辑按新屏幕尺寸 / 新壁纸 leash 重建（2026-12-10）。
+                    if (!displayOk) {
+                        if (lastKey != null) {
+                            HookRuntime.log(
+                                "ALIVE 折叠槽位不在当前屏幕（foldDisplay=$foldDisplay " +
+                                    "inner=$currentInner）→ 停止渲染器",
+                            )
+                            AliveRenderer.stop()
+                            lastKey = null
+                            lastScope = Int.MIN_VALUE
+                            lastStyle = Int.MIN_VALUE
+                            lastVer = null
+                        }
+                        lastFoldDisplay = foldDisplay
+                        continue
+                    }
+                    if (lastFoldDisplay != foldDisplay && lastKey != null) {
+                        HookRuntime.log(
+                            "ALIVE 折叠槽位屏幕切换（$lastFoldDisplay → $foldDisplay）→ 重建渲染器",
+                        )
+                        AliveRenderer.stop()
+                        lastKey = null
+                        lastScope = Int.MIN_VALUE
+                        lastStyle = Int.MIN_VALUE
+                        lastVer = null
+                    }
+                    lastFoldDisplay = foldDisplay
                     if (!aodOn) {
                         // 息屏显示被关掉 ⇒ Alive 壁纸没有意义了，直接停渲染（不再占 Surface）。
                         // 模块侧 prefs 由 App 启动自检 / ContentObserver 收敛（跨进程改不了）。
@@ -659,8 +772,8 @@ class HookEntry : XposedModule() {
                                 val ctx = HookRuntime.appContext()
                                 if (ctx != null) {
                                     HookRuntime.log(
-                                        "ALIVE 开关=开 key=$key scope=$scope style=$style ver=$ver " +
-                                            "→ 启动渲染器",
+                                        "ALIVE 开关=开 key=$key scope=$scope style=$style " +
+                                            "ver=$ver foldDisplay=$foldDisplay → 启动渲染器",
                                     )
                                     AliveRenderer.start(ctx, key, scope)
                                     lastKey = key
@@ -685,6 +798,8 @@ class HookEntry : XposedModule() {
                 }
             }
         }.apply { isDaemon = true }.start()
+        // 四槽位效果路由（2026-12-10, 0xav10086）：按当前可见槽位只启动一个效果。
+        FoldEffectRouter.start()
         // 「视差效果覆盖桌面」第二步：桌面主体层（TYPE_WALLPAPER 窗口）。
         // 拿 Context 的时机不稳定（SystemUI 里 currentApplication 有时还没就绪），
         // 所以后台重试几次；ParallaxBg 每帧也会兜底再试一次。
@@ -1860,7 +1975,7 @@ class HookEntry : XposedModule() {
     private companion object {
         const val TAG = "HyperExtreme"
         const val TARGET_PACKAGE = "com.miui.aod"
-        const val MODULE_PACKAGE = "com.frederic22.hyperextreme"
+        const val MODULE_PACKAGE = "io.github.bemlyav86happy.hyperextreme.fold"
 
         /**
          * 手工维护的构建标记 —— 只为了在日志里一眼看出"装的到底是哪一版"。
@@ -1868,7 +1983,7 @@ class HookEntry : XposedModule() {
          * 起因：排查时连续几轮都只能看到旧的「已挂」日志，无法区分"没装新包"和"新逻辑没跑到"。
          * **每次改动都更新它。**
          */
-const val BUILD_TAG = "2026-12-02.15-50 / 1.1 Beta2 (1102003)（**免 root 视频层换成 hook 链那套**：① 第一版自己写 `MediaCodec` 循环播放是错的 —— 视频自顾自地放、跟传感器完全脱节，而且自写 shader 没走 `texMatrix`，画面上下颠倒。改成复用已验证的 `VideoFrameSource` + `RasterGlCore.VIDEO_FRAG`：`pan` → 帧号 → `requestFrame` 异步 seek/解码 → `updateTexture` 取最新帧，与图片组同一套驱动（静止时不出帧，转传感器才翻帧）。② **实际应用黑屏**：`Surface` 重建后旧纹理全失效，而 `loadGroup` 因 key 未变会早退 ⇒ 不会重新起播。拆出 `releaseVideoSource()`（只放资源、保留 `currentVideoFile`），`eglInit` 末尾按当前文件重起。上一版：2026-12-02.14-35 / 1.1 Beta2 (1102002)（**免 root 服务版：视频光栅真播放**：上一版只给了封面帧（用户：光有图不能动不算视频光栅）。服务链没有 View 层挂不了 TextureView，所以走 `MediaExtractor → MediaCodec → Surface(SurfaceTexture) → 外部纹理 → 全屏 quad`：`onFrameAvailable` 触发 `requestDraw(force=true)`，`drawVideoScene` 里 `updateTexImage` 后用独立的 `samplerExternalOES` 程序画（**不动** `RasterGlCore.FRAG` —— 它是共享的，两张 sampler2D + 一整套栅格计算，外接纹理喂不进去）。EOS 后 `seekTo(0)+flush()` 循环播放；不做 pts 同步，靠 SurfaceTexture 帧队列反压限速。只做**背景层**（免 root 本来就不支持景深）。`onSurfaceDestroyed` 里停解码线程。上一版：2026-12-02.14-02 / 1.1 Beta2 (1102001)（**免 root 服务版：视频光栅不再黑屏**：`RasterWallpaperService` 只处理 `group.items`，而视频组的素材在 `video` 字段、items 是空的 ⇒ `items.isEmpty()` 直接 return，系统壁纸页预览纯黑（图片组正常）。这个服务只有 GL 静态图链、**没有解码器**，所以用 `homeCoverFile`（视频组 = `.cover_hi.jpg`，1200 短边）兜底显示封面帧。要真正播放视频得在服务里加 MediaCodec→SurfaceTexture→GL 一整条链，本轮不做。上一版：2026-12-02.13-32 / 1.1 Beta2 (1102000)（**收尾三件**：① 交换目录的产物改用 `mv` 而不是 `cp` —— cp 会让 62MB 的 depth 在 `Android/media` 里残留到 10 分钟清理窗口，mv 直接搬走（跨文件系统会退化成 copy+unlink，效果一致）；权限仍原样 `chmod 666`（否则 App 的 MediaExtractor 打不开）。② 成功 toast 精简成「视频景深已生成」，去掉帧数与大小。③ 版本升 1.1 Beta2 / 1102000。**链路已跑通**：aod 生成成功 → 产物搬到私有目录 → alpha 转码成功。上一版：2026-12-02.13-20 / 1.1 Beta1 (1101123)（**视频景深：产物用 root 复制**：`Android/media/<pkg>` 的 FUSE **按 uid 判权限** —— 产物属主是 `com.xiaomi.aiservice`（u0_a257），我们 App（u0_a379）读它直接 `EACCES`；试过 `File.setReadable` 与 `Os.chmod(0666)` **都无效**（FUSE 忽略 chmod，属主也不是 aod）。改成 App 侧 `RootShell.run 的 cp 命令`，反正 aod 叫醒本来就依赖 root。run_log 里之前的「请求失败」全部是这个 EACCES，不是 AI 失败。上一版：2026-12-02.13-15 / 1.1 Beta1 (1101120)（**视频景深：结果与产物的写入也去 rename**：换到 `Android/media` 之后 aod 侧已经全绿（`isSupport=true` / `specCode=0` / `回调 code=1` / 产物 60MB），但 App 仍然超时 —— `writeResult` 还在 tmp + `renameTo(_result.json)`，FUSE 上跨进程 rename 假成功（aod 视图有、App 视图没有）⇒ 结果文件永远读不到。改成直接写目标文件（App 用 runCatching 解析，读到半截就 250ms 后再读）。产物同样不再 tmp + rename，直接写 `<token>_depth.mp4`。另加交换目录残留清理：超过 10 分钟的 `_in.mp4` / `_depth.mp4` 一律删（用户实测「只生成一次却有两个 depth」= 两轮 token 各写一份、aod 在 App 超时后才写完）。上一版：2026-12-02.13-02 / 1.1 Beta1 (1101118)（**视频景深换抢占协议**：系统升级后 `video_segment` 一直超时，但 `isSupport` / `specCode` / 回调三条日志一条都没有 ⇒ 根本没走到 AI 调用。真凶是 `VideoSegmentWorker.scan()` 用 `req.renameTo(busy)` 做抢占：交换目录在 `/storage/emulated/0/Android/data/...` 走 FUSE，aod（uid 1000）与 app（u0_a379）是**两个视图**，rename **返回 true 但目标文件在对方视图里不存在** ⇒ `busy.readText()` 直接 ENOENT、token 为空、请求被吞，表征就是「aod 就绪但永远超时」。改用 `File.createNewFile()`（`O_CREAT|O_EXCL`）建 `<token>.ack` 抢占，跨进程语义明确；顺带清超过 2 分钟的残留 ack，aod 收尾时删掉请求文件（App 的 finally 还会再删一次，幂等）。上一版：2026-12-02.12-36 / 1.1 Beta1 (1101117)（**补卡间距**：拆卡时只写了 `padding(horizontal = 12.dp)`、漏了垂直间距，两张卡贴在一起（用户指出）。照 `LicensesDetail` 的写法给拆出来的第二张卡补 `padding(top = 12.dp)`，三处：LOGO 调整的「系统更新页」、系统界面的「强制锁屏元素深浅模式」、主页的「自定义背景」。上一版：2026-12-02.12-30 / 1.1 Beta1 (1101116)（**UI 拆卡**：所有「父项 + 子选项」独立成一张卡（用户 2026-12-02 要求：混在一起看不出谁是谁的子项）。① LOGO 调整页：「我的设置页」「系统更新页」各一张，子项跟着各自的父项；② 系统界面页：「强制锁屏元素深浅模式」+ 6 个下拉单独一张，只剩「使自定义锁屏按钮显示在上层」留在原卡；③ 主页：「自定义背景」+ 它选图后的那组子项单独一张，「隐藏激活卡片」「背景同步应用状态」留在原卡。纯 UI 改动，不涉 hook，装完重开模块即可。上一版：2026-12-02.12-25 / 1.1 Beta1 (1101115)（**三件**：① **砍掉「LOGO区域高度」** —— 两版都改不出效果（先改 `mRootView`，发现那是 `inflate(layout, this, true)` 返回的 root 本身即外层 FrameLayout；再改 `icon.parent` 也没观感差异），那个值本来就是 RRO 里 389→385 的 **4dp 级微调**，不值得留一个用户看不懂又调不动的开关。参数变 3 个：`缩放 / 上边距 / 按钮下边距`。② **加区间**：缩放 0.5~1.75（默认 1.00）、上边距 50~200（默认 115）、按钮下边距 10~100（默认 30）；缩放的单位从 `dp` 改成 **`x`**，显示与弹窗都是 `1.00x`；弹窗 `label` 直接写合法区间，确定时**静默 clamp** 到边界。③ **修键盘顶页面**：`MaskDetailActivity` 加 `windowSoftInputMode=adjustNothing`（原来默认 `adjustPan`，键盘弹起会把整个二级页往上推，用户实测），代价是 `GlassDialog` 底层是 **Popup 不是独立 Dialog 窗口**、不会自己避让 IME ⇒ `AppGlassDialog` 的 content 包一层 `imePadding()`，只抬内容不抬页面。上一版：2026-12-02.12-10 / 1.1 Beta1 (1101114)（**三件**：① `LOGO区域高度` 一直没作用（用户实测填 0 / 10000 都没区别）—— 原来改的是 `mRootView`，而 `initView` 里 `inflate(layout, (ViewGroup) this, true)` 在 `attachToRoot = true` 时返回的是 **root 参数本身**（即 `MiuiVersionCard` 这层 FrameLayout），不是 inflate 出来的 RelativeLayout；内部那个根布局的高度在 inflate 那一瞬就按同一个 dimen 定死，改外层只动「卡片在父容器里占的高度」⇒ 卡片本体纹丝不动。改成 `icon.parent`。② **深浅色两套图**：`settings_light/dark.png`、`updater_light/dark.png`，`decodeForTheme` 按 `uiMode` 选主档、读不到回落另一档（只传一张也能用），两档都没有 → 不生效；UI 每个页面由 1 行变 2 行，summary 分别是「已选择」/「跟随浅色·深色模式」/ `null`。③ **关掉开关即清空**：删两张 png + 状态打回未选择（dimen 不重置 —— 那是布局参数不是图）。上一版：2026-12-02.11-50 / 1.1 Beta1 (1101113)（**找到更新页真正的调用点**：`dumpsys activity top` 的 View 树显示那个 logo 是 `#7f0a01a4 app:id/head_title_iv`，实测 859×122px —— 正好是 `v15_xiaomi_logo` 的 viewport。它是 **layout 里直接 `android:src`** 的，inflate 时由 native `AssetManager` 解析 ⇒ **`Resources#getDrawable` 和 `ImageView#setImageResource` 都不会被调用**，前四层 hook 全部落空（日志里 `getDrawable 首次调用 id=0x7f0800f9` 就是证据：hook 在跑，但目标 id 一次都没进来）。新增第五层：hook `View#onAttachedToWindow`，按 `head_title_iv` 的 id 认人替换 —— 不依赖资源加载路径，RRO 能做的它同样能做。id 走 `getIdentifier` + V816 兜底 `0x7f0a01a4`。上一版：2026-12-02.11-45 / 1.1 Beta1 (1101112)（**更新页补两层兜底**：真机日志 `getDrawable 首次调用 id=0x7f0800f9`、目标 `0x7f0804d7` —— hook 确实被触发，但**目标 id 一次都没进来**，说明那个 logo 不是从 `Resources` 走的。① 补 `getDrawableForDensity` 两个重载（`ResourcesCompat` 在部分版本直接调它，只挂 `getDrawable` 会漏）；② 补 `ImageView#setImageResource` —— 命中目标 id 就直接 `setImageDrawable(替换物)` 并跳过原方法，在 View 层兜底。三层共用同一个拦截体（取参用「第一个 Int」，不依赖下标）。上一版：2026-12-02.11-32 / 1.1 Beta1 (1101111)（**两个修**：① `LogoFlag.push` 里还写着 `dimen.size == 5`，而第二版已经把参数改成 **4 个**（缩放/上边距/区域高/按钮下边距）⇒ 永远走 DEFAULT、界面上改什么属性都不动（用户实测「四个选项都一样」）。改成 `when(size)`：4 直接用、5 按旧格式折算、其余回默认。② 更新页加 **「getDrawable 首次调用」** 日志（打印实际 id / 目标 id / appContext 是否有值）+ **V816 兜底 id 0x7f0804d7** —— 上一版日志里连「解析到」都没有，说明要么 hook 压根没被调用、要么 id 没对上，这行能把两者分开；兜底只在 `getIdentifier` 失败且版本确实是 `V816` 时启用，其它版本返回 0（宁可不动也不误替换）。上一版：2026-12-02.11-25 / 1.1 Beta1 (1101110)（**LOGO调整第二版**：① **宽高合并成「LOGO缩放」系数**（1.00 = 原版 280dp），高度按**图片自身比例**算 —— 系统的 logo 是 `ImageView` 的 **background**（`setBackgroundResource`），`scaleType` 只管 `src`，background 按 `FILL` 铺满 ⇒ 分开填宽高必然拉伸（用户实测）。参数从 5 个变 4 个：`缩放 / 上边距 / 区域高 / 按钮下边距`，旧的 5 值（宽,高,上边距,区域高,按钮底）自动按 `宽/280` 折算迁移。② 文案分层：功能页卡片与二级页标题都叫「设置」，「LOGO调整」降级成卡片上的 `SmallTitle`（用户 2026-12-02 定）。③ `RestartTargets` 补「设置」「系统更新」两项 —— 这两个包的**界面跑在子进程**（settings 是 `:remote`），`pidof` 按主名只匹配主进程 ⇒ 重启改走 `am force-stop` 结束整组，否则「重启了但界面还是旧的」。④ 更新页加**一次性诊断日志**（属性未开 / appContext 为空 / 读图失败三档各打一次），用来定位首测无效的原因。）① `LogoFlag.push` 里还写着 `dimen.size == 5`，而第二版已经把参数改成 **4 个**（缩放/上边距/区域高/按钮下边距）⇒ 永远走 DEFAULT、界面上改什么属性都不动（用户实测「四个选项都一样」）。改成 `when(size)`：4 直接用、5 按旧格式折算、其余回默认。② 更新页加 **「getDrawable 首次调用」** 日志（打印实际 id / 目标 id / appContext 是否有值）+ **V816 兜底 id 0x7f0804d7** —— 上一版日志里连「解析到」都没有，说明要么 hook 压根没被调用、要么 id 没对上，这行能把两者分开；兜底只在 `getIdentifier` 失败且版本确实是 `V816` 时启用，其它版本返回 0（宁可不动也不误替换）。上一版：2026-12-02.11-25 / 1.1 Beta1 (1101110)（**LOGO调整第二版**：① **宽高合并成「LOGO缩放」系数**（1.00 = 原版 280dp），高度按**图片自身比例**算 —— 系统的 logo 是 `ImageView` 的 **background**（`setBackgroundResource`），`scaleType` 只管 `src`，background 按 `FILL` 铺满 ⇒ 分开填宽高必然拉伸（用户实测）。参数从 5 个变 4 个：`缩放 / 上边距 / 区域高 / 按钮下边距`，旧的 5 值（宽,高,上边距,区域高,按钮底）自动按 `宽/280` 折算迁移。② 文案分层：功能页卡片与二级页标题都叫「设置」，「LOGO调整」降级成卡片上的 `SmallTitle`（用户 2026-12-02 定）。③ `RestartTargets` 补「设置」「系统更新」两项 —— 这两个包的**界面跑在子进程**（settings 是 `:remote`），`pidof` 按主名只匹配主进程 ⇒ 重启改走 `am force-stop` 结束整组，否则「重启了但界面还是旧的」。④ 更新页加**一次性诊断日志**（属性未开 / appContext 为空 / 读图失败三档各打一次），用来定位首测无效的原因。上一版：2026-12-02.01-50 / 1.1 Beta1 (1101109)（**LOGO调整**：功能页「系统界面」下新增二级页 —— 两个独立开关「我的设置页」「系统更新页」，开启后折叠出子项（选择图片 / 设置页另有五个 dimen），右侧一律带箭头且数值带 `dp` + 两位小数；dimen 走 `AppGlassDialog` + `GlassTextField`，初始 300/170/60/385/30，**不设上下限**（用户定）。选图**只收带透明像素的 PNG**（复用 `RasterStore` 的短边 512 降采样判据：`alpha<250` 占比 >0.1%，另加 ≤95% 上限），统一缩到 900px 宽 @480dpi ⇒ 固有尺寸 300dp。作用域新增 `com.android.settings` / `com.android.updater` 两个包（`scope.list` 六条）；settings 侧 hook `MiuiVersionCard#setLogoBlur`，after 里换 `mIconImageView` 的 background + 改宽/高/上边距/根高/按钮下边距四个 LayoutParams —— **layout 里的 `@dimen` 在 native `AssetManager.applyStyle` 阶段就被解析成 `TYPE_DIMENSION`，`Resources.getDimension` 那条路对它无效**，只能 inflate 后改 lp；updater 侧 hook `Resources#getDrawable`（两个重载）按 `v15_xiaomi_logo` 命中换图，那边是 `wrap_content` 不动尺寸。跨进程：开关与 dimen 走系统属性（`LogoFlag`，App 启动补推），图片走 `MaskProvider` 的 `logo/<which>` fd。不碰祖先 View 的 background（那是 MIUI 高级材质，动了会搞坏卡片动效）。上一版：2026-12-01.14-54 / 1.1 Beta1 (1101108)（**前台三态闸门（省电）**：新增 `hook/ForegroundGate.kt` —— 锁屏判据订阅 `StatusBarStateControllerImpl#setState`，桌面判据反射 `ActivityManagerWrapper#getRunningTask` 读 `WindowConfiguration#getActivityType == 2`（**不认包名**，第三方桌面也认），输出 KEYGUARD / HOME / APP 三态；解锁后 **800ms** 才判 APP（避开退场动画），`setState` 连发做 **120ms** 延迟确认（实测解锁退场里 1/0 相差 4ms 连发，不防抖会把传感器反复注册注销），**只在解锁态** 500ms 轮询，灭屏不轮询也不发信号。空间 / 光栅按 scope 映射（仅锁屏 = 锁屏才跑、仅桌面 = 桌面才跑、全局 = 非 APP 跑），视差 = 非 APP 跑。不该驱动时 `unregisterListener` + 不排帧，**层一律保留**；恢复不重置姿态基准（光栅只清 `lastGyroAt`/`gyroRate`，视差走 `ensureSensor(reset=false)`，`stopSensor` 那套归零语义不复用）。灭亮屏 / AOD 退出的重注册加了 `fgPaused` 早退，闸门不会被绕过。**Alive 不动**（无传感器、桌面静止本来就停笔）。起因：仅锁屏档解锁后、全局档进别人 app 后传感器仍在每秒 50~120 次回调，用户在 Scene 上看到 SystemUI 占用抬升。）"
+    const val BUILD_TAG = "2026-12-08.12-50 / 1.0.0 (1)（fork：HyperExtreme Fold；修复折叠屏四壁纸开关跨进程通道：改走 debug.hyperextreme.fold_active 系统属性，并在重启壁纸进程前写入）"
         /** 第二个作用域（2026-09-28 起）：只为了锁屏那个「自定义锁屏」按钮的层级。 */
         const val SYSTEM_UI_PACKAGE = "com.android.systemui"
 

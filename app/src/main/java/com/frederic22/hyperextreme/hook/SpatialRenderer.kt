@@ -39,7 +39,7 @@ import java.nio.FloatBuffer
  * ## 层图从哪来
  *
  * SystemUI 读不到模块私有目录，所以走后者的 ContentProvider：
- * `content://com.frederic22.hyperextreme.provider/spatial/<key>/layerN.webp`。
+ * `content://io.github.bemlyav86happy.hyperextreme.fold.provider/spatial/<key>/layerN.webp`。
  *
  * ## 当前阶段（静态）
  *
@@ -54,7 +54,7 @@ import java.nio.FloatBuffer
  */
 internal object SpatialRenderer {
 
-    private const val AUTHORITY = "com.frederic22.hyperextreme.provider"
+    private const val AUTHORITY = "io.github.bemlyav86happy.hyperextreme.fold.provider" // MODIFIED(2026-12-08, 0xav10086) 跟随 applicationId
 
     /**
      * 挂哪条壁纸 leash —— `true` = 锁屏壁纸，`false` = 桌面壁纸。
@@ -1464,7 +1464,7 @@ internal object SpatialRenderer {
                 if (cropVals == null) "（属性缺失，按不裁剪处理）" else "",
         )
 
-        val dm = android.content.res.Resources.getSystem().displayMetrics
+        val dm = HookRuntime.displayMetrics()
         screenW = dm.widthPixels
         screenH = dm.heightPixels
 

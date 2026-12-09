@@ -1,5 +1,9 @@
 package com.frederic22.hyperextreme.data
 
+// MODIFIED(2026-12-08, 0xav10086): AUTHORITY 跟随 fork 的 applicationId
+// io.github.bemlyav86happy.hyperextreme.fold（与 Manifest ${applicationId}.provider 一致）。
+// 其余基于上游 HyperExtreme（22Frederic，AGPL-3.0）不变。详见 MODIFICATIONS.md。
+
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
@@ -173,7 +177,20 @@ class MaskProvider : ContentProvider() {
             return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
         }
         // 「视差壁纸效果」的背景图 —— SystemUI 侧（hook/ParallaxBg）显示时从这儿读流。
-        if (uri.pathSegments.lastOrNull() == PARALLAX_SEGMENT) {
+        // 折叠槽位模式：`parallax/<slot>` 只返回该槽位自己的渲染图（四壁纸各自作为视差背景）。
+        // 没有渲染图时必须失败 → 上层保持该槽系统静态图；绝不能回落到全局背景，
+        // 否则四个槽位会显示同一张图（2026-12-10, 0xav10086）。
+        if (uri.pathSegments.firstOrNull() == PARALLAX_SEGMENT) {
+            val slot = uri.pathSegments.getOrNull(1)
+            if (slot != null) {
+                val foldSlot = FoldSlot.fromKey(slot)
+                    ?: throw FileNotFoundException("未知的折叠槽位: $slot")
+                val bg = FoldControl.renderedFile(appContext, foldSlot)
+                if (!bg.isFile || bg.length() <= 0L) {
+                    throw FileNotFoundException("槽位 ${slot} 还没有渲染图")
+                }
+                return ParcelFileDescriptor.open(bg, ParcelFileDescriptor.MODE_READ_ONLY)
+            }
             val bg = MaskStore.parallaxFile(appContext)
             if (!bg.isFile) throw FileNotFoundException("还没有选择背景图")
             return ParcelFileDescriptor.open(bg, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -263,6 +280,22 @@ class MaskProvider : ContentProvider() {
                 // 换壁纸检测。只有 LSPosed 一条链，判据就是 id 非空；没有开关。
                 putBoolean(KEY_ALIVE_ACTIVE, prefs.aliveActiveId.isNotEmpty())
                 putString(KEY_ALIVE_FP, prefs.aliveWallpaperFp)
+                // 「折叠屏四壁纸」开关（2026-12-08, 0xav10086）—— 消费方：miwallpaper 侧
+                // FoldWallpaper 的互斥判定（只有 LSPosed 一条链，判据就是开关本身）。
+                putBoolean(KEY_FOLD_ACTIVE, prefs.foldActive)
+                // 内屏桌面视差效果（2026-12-09, 0xav10086）—— 消费方：SystemUI 侧 ParallaxBg。
+                // v1.1 改为槽位 key（四槽位通用）；旧布尔键保留兼容旧数据。
+                putString(KEY_FOLD_PARALLAX_SLOT, prefs.foldParallaxSlot)
+                putBoolean(KEY_FOLD_PARALLAX_INNER_HOME, prefs.foldParallaxInnerHome)
+                // 折叠槽位光栅（2026-12-09, 0xav10086）。
+                putString(KEY_FOLD_RASTER_SLOT, prefs.foldRasterSlot)
+                putString(KEY_FOLD_RASTER_GROUP, prefs.foldRasterGroup)
+                // 折叠槽位空间（2026-12-10, 0xav10086）。
+                putString(KEY_FOLD_SPATIAL_SLOT, prefs.foldSpatialSlot)
+                putString(KEY_FOLD_SPATIAL_KEY, prefs.foldSpatialKey)
+                // 折叠槽位 Alive（2026-12-10, 0xav10086）。
+                putString(KEY_FOLD_ALIVE_SLOT, prefs.foldAliveSlot)
+                putString(KEY_FOLD_ALIVE_ID, prefs.foldAliveId)
                 // 「视差效果覆盖桌面」（2026-10-21）—— 消费方：miwallpaper / SystemUI 的解锁动画抑制。
                 putBoolean(KEY_PARALLAX_COVER_DESKTOP, prefs.parallaxCoverDesktop)
                 // 「强制锁屏元素深浅模式」—— 主开关 + 6 个元素的档位（消费方：SystemUI 侧的深浅注入）。
@@ -447,6 +480,8 @@ class MaskProvider : ContentProvider() {
             // 区别只有文案。`disable` 内部会兜底切主线程（`call` 跑在 binder 线程）。
             METHOD_SPATIAL_AUTO_OFF -> {
                 SpatialControl.disable(appContext, "检测到壁纸变化，空间壁纸已自动关闭")
+                // 折叠槽位空间也一起收尾（2026-12-10）。
+                if (prefs.foldSpatialKey.isNotEmpty()) FoldSpatialControl.disable(appContext)
                 Bundle.EMPTY
             }
 
@@ -457,6 +492,8 @@ class MaskProvider : ContentProvider() {
             // 服务模式不额外 `WallpaperManager.clear()` —— 系统已经把壁纸换掉了。
             METHOD_RASTER_AUTO_OFF -> {
                 RasterControl.disable(appContext, "检测到壁纸变化，光栅壁纸已自动关闭")
+                // 折叠槽位光栅也一起收尾（2026-12-09）。
+                if (prefs.foldRasterGroup.isNotEmpty()) FoldRasterControl.disable(appContext)
                 Bundle.EMPTY
             }
 
@@ -470,6 +507,8 @@ class MaskProvider : ContentProvider() {
             // **换壁纸 → 无条件关闭 Alive 壁纸**（2026-11-07，与光栅同语义）。
             METHOD_ALIVE_AUTO_OFF -> {
                 AliveControl.disable(appContext, "检测到壁纸变化，Alive壁纸已自动关闭")
+                // 折叠槽位 Alive 也一起收尾（2026-12-10）。
+                if (prefs.foldAliveId.isNotEmpty()) FoldAliveControl.disable(appContext)
                 Bundle.EMPTY
             }
 
@@ -497,12 +536,18 @@ class MaskProvider : ContentProvider() {
                     "因壁纸进程重启，空间壁纸已自动关闭",
                     restartProcess = false,
                 )
+                // 折叠槽位空间也一起收尾（2026-12-10）。
+                if (prefs.foldSpatialKey.isNotEmpty()) FoldSpatialControl.disable(appContext)
                 RasterControl.disable(appContext, "因壁纸进程重启，光栅壁纸已自动关闭")
+                // 折叠槽位光栅也一起收尾（2026-12-09）。
+                if (prefs.foldRasterGroup.isNotEmpty()) FoldRasterControl.disable(appContext)
                 AliveControl.disable(
                     appContext,
                     "因壁纸进程重启，Alive壁纸已自动关闭",
                     restartProcess = false,
                 )
+                // 折叠槽位 Alive 也一起收尾（2026-12-10）。
+                if (prefs.foldAliveId.isNotEmpty()) FoldAliveControl.disable(appContext)
                 Bundle.EMPTY
             }
 
@@ -565,7 +610,7 @@ class MaskProvider : ContentProvider() {
     }
 
     companion object {
-        const val AUTHORITY = "com.frederic22.hyperextreme.provider"
+        const val AUTHORITY = "io.github.bemlyav86happy.hyperextreme.fold.provider"
         const val METHOD_CONFIG = "config"
         /** 只读「解除景深遮挡限制」开关（零副作用，见 [call]）。 */
         const val METHOD_DEPTH = "depth"
@@ -678,6 +723,21 @@ class MaskProvider : ContentProvider() {
         /** Alive 壁纸：是否生效 + 壁纸基准（2026-11-07）。 */
         const val KEY_ALIVE_ACTIVE = "alive_active"
         const val KEY_ALIVE_FP = "alive_wallpaper_fp"
+        /** 「折叠屏四壁纸」开关（2026-12-08, 0xav10086）。 */
+        const val KEY_FOLD_ACTIVE = "fold_wallpaper_active"
+        /** 内屏桌面使用视差效果（2026-12-09, 0xav10086）。 */
+        const val KEY_FOLD_PARALLAX_INNER_HOME = "fold_parallax_inner_home"
+        /** 当前使用视差效果的折叠槽位 key（2026-12-09 扩展为四槽位；空 = 无）。 */
+        const val KEY_FOLD_PARALLAX_SLOT = "fold_parallax_slot"
+        /** 当前使用光栅效果的折叠槽位 key 与光栅组 id（2026-12-09；空 = 无）。 */
+        const val KEY_FOLD_RASTER_SLOT = "fold_raster_slot"
+        const val KEY_FOLD_RASTER_GROUP = "fold_raster_group"
+        /** 当前使用空间效果的折叠槽位 key 与空间缓存 key（2026-12-10；空 = 无）。 */
+        const val KEY_FOLD_SPATIAL_SLOT = "fold_spatial_slot"
+        const val KEY_FOLD_SPATIAL_KEY = "fold_spatial_key"
+        /** 当前使用 Alive 效果的折叠槽位 key 与 Alive 卡 id（2026-12-10；空 = 无）。 */
+        const val KEY_FOLD_ALIVE_SLOT = "fold_alive_slot"
+        const val KEY_FOLD_ALIVE_ID = "fold_alive_id"
 
         /** 「视差效果覆盖桌面」（2026-10-21 加，默认关）。 */
         const val KEY_PARALLAX_COVER_DESKTOP = "parallax_cover_desktop"
