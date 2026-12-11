@@ -51,13 +51,13 @@ HyperExtreme Fold 是一款 LSPosed 美化模块，在保留上游 HyperExtreme 
 
 ## 兼容性
 
-对于空间壁纸、光栅壁纸：LSPosed模式只在HyperOS4上测试，也只会对HyperOS4适配，**不受理任何HyperOS4以外系统的使用问题**；系统壁纸服务（免Root）模式理论支持到安卓13，但对安卓17之外的安卓版本未测试。
+本项目只适配 **HyperOS 3**，并已在 HyperOS 3.0.304.0.WMVCNXM（MIX Fold 3，Android 16）上完成折叠屏四壁纸、四槽位效果与锁屏遮罩作用域的测试。
 
-对于Alive壁纸与其它功能：都需要Root与LSPosed，只会对HyperOS4适配，**不受理任何HyperOS4以外系统的使用问题**。
+- 空间壁纸、光栅壁纸、Alive 壁纸及其它需要 Root / LSPosed 的功能，均以 HyperOS 3 为准。
+- 不承诺其它系统版本（包括后续版本）的兼容性，也不受理相关使用问题。
+- 系统壁纸服务（免 Root）模式的理论支持范围仍以代码实现为准；本 fork 的维护与测试重点是 HyperOS 3 + LSPosed。
 
-**部分用户反馈HyperOS3可以使用部分功能，请自行测试。但模块不为HyperOS3的使用做任何保证，也不受理任何HyperOS3的使用问题。**
-
-折叠屏四壁纸功能在 HyperOS 3.0.304（MIX Fold 3，Android 16）上验证；HyperOS 4 上的类名与行为需另行适配验证。
+折叠屏四壁纸在 HyperOS 3.0.304（MIX Fold 3，Android 16）上验证，四个槽位与四种效果均已测试。
 
 ## 使用说明
 

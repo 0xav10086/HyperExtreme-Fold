@@ -1983,7 +1983,7 @@ class HookEntry : XposedModule() {
          * 起因：排查时连续几轮都只能看到旧的「已挂」日志，无法区分"没装新包"和"新逻辑没跑到"。
          * **每次改动都更新它。**
          */
-    const val BUILD_TAG = "2026-12-08.12-50 / 1.0.0 (1)（fork：HyperExtreme Fold；修复折叠屏四壁纸开关跨进程通道：改走 debug.hyperextreme.fold_active 系统属性，并在重启壁纸进程前写入）"
+    const val BUILD_TAG = "2026-12-12.02-00 / 1.0.1 (2)（fork：HyperExtreme Fold；四色图标、HyperOS 3 兼容性说明、真 fork 发布）"
         /** 第二个作用域（2026-09-28 起）：只为了锁屏那个「自定义锁屏」按钮的层级。 */
         const val SYSTEM_UI_PACKAGE = "com.android.systemui"
 

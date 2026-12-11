@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#EFEBF9</color>
+    <color name="ic_launcher_background">#0B1020</color>
     <!--
       启动遮罩色（2026-10-29）：splash 背景 + windowBackground 共用同一个值，
       两处必须一致，否则 splash 退场到首帧之间会闪一下原来的@android:color/white。

@@ -3,7 +3,8 @@
 //
 // MODIFIED(2026-12-08, 0xav10086): 本文件基于上游 HyperExtreme（22Frederic）修改。
 //   applicationId 改为 io.github.bemlyav86happy.hyperextreme.fold（fork 独立分发身份）；
-//   versionCode/versionName 重置为 1 / 1.0.0；其余不变。详见仓库根 MODIFICATIONS.md。
+//   versionCode/versionName 当前为 2 / 1.0.1（1.0.0 首发，1.0.1 图标与兼容性修正）；
+//   其余不变。详见仓库根 MODIFICATIONS.md。
 //
 // `java` 在这个脚本里被 Gradle 的 java 插件扩展占用，用别名 import 绕开，
 // 否则 `java.util.Properties` 会被解析成 `JavaPluginExtension.util`。
@@ -46,8 +47,8 @@ android {
         applicationId = "io.github.bemlyav86happy.hyperextreme.fold"
         minSdk = 33
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
 
         ndk {
             abiFilters += "arm64-v8a"

@@ -364,4 +364,16 @@ v1 不做两套独立素材；`crop_subject` 仍是系统共享文件（见已�
   不进入源码仓库）；APK 使用该密钥签名，源码与 APK 对应同一 commit。
 - 首次 Release 的源码提交、Tag 与 APK 资产在发布时生成；APK 不入库，只挂 GitHub Release。
 
+### 阶段 15：1.0.1 图标、兼容性与仓库归属修正（2026-12-12）
+
+- 应用图标改为 README 封面同款四色方块（青 / 绿 / 蓝 / 黄），
+  背景改为深蓝 `#0B1020`，并补充单色 monochrome 图层供系统主题图标使用。
+- 兼容性说明改为**只适配 HyperOS 3**，移除 HyperOS 4 适配/测试表述；
+  Issue 模板同步改为 HyperOS 3，并把“最新版本”基准改为 GitHub Releases。
+- `versionCode` 升至 `2`，`versionName` 升至 `1.0.1`。
+- 仓库 `HyperWallpaper4` 已归档，README 顶部标注迁移至 HyperExtreme Fold。
+- `HyperExtreme-Fold` 仓库改为 GitHub 上游 `22Frederic/HyperExtreme` 的**真 fork**，
+  仓库页显示 `forked from 22Frederic/HyperExtreme`；原有 1.0.0 Release 重新落到 fork 中，
+  并发布 1.0.1。
+
 未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、`MIT_License.md`、`ui/MaskTabs.kt` 的 `OpenSourceLicenses` 清单、`proguard-rules.pro`、`META-INF/xposed/*`。
