@@ -28,15 +28,16 @@ object FoldParallaxControl {
     private const val SYSTEMUI_PACKAGE = "com.android.systemui"
 
     /**
-     * 槽位视差是否可用（2026-12-10, 0xav10086）：
-     * 每个槽位直接用自己的静态渲染图作为视差背景，不再要求全局「视差壁纸」背景。
+     * 槽位视差是否可用（2026-12-12, 0xav10086）：
+     * 优先使用该槽位自己的静态图；没有静态图时回落到 功能 → 视差壁纸 配置的全局背景。
      */
     fun isConfigured(ctx: Context, slot: FoldSlot): Boolean =
-        FoldControl.loadState(ctx, slot).hasImage
+        FoldControl.loadState(ctx, slot).hasImage || MaskStore.parallaxExists(ctx)
 
-    /** 兼容旧调用：任一槽位有图即认为可用。 */
+    /** 兼容旧调用：任一槽位有图或存在全局视差背景即认为可用。 */
     fun isConfigured(ctx: Context): Boolean =
-        FoldSlot.entries.any { FoldControl.loadState(ctx, it).hasImage }
+        FoldSlot.entries.any { FoldControl.loadState(ctx, it).hasImage } ||
+            MaskStore.parallaxExists(ctx)
 
     /** 用户是否选择了某个槽位使用视差（不代表当前真的在跑）。 */
     fun isSelected(ctx: Context): Boolean = MaskPrefs(ctx).foldParallaxSlot.isNotEmpty()

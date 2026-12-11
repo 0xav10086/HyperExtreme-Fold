@@ -388,8 +388,11 @@ object FoldControl {
             val file = File(path)
             if (file.isFile) slot to file else null
         }
-        if (files.isEmpty()) {
-            return Result.failure(IllegalStateException("还没有可应用的壁纸"))
+        // 纯效果槽位（例如只给外屏锁屏配 Alive）可以没有静态图：
+        // 系统 wallpaper4 文件缺失时 FoldWallpaper 会回退原生，效果层由路由启动。
+        val anyEffect = states.values.any { it.effect != FoldSlotEffect.NONE }
+        if (files.isEmpty() && !anyEffect) {
+            return Result.failure(IllegalStateException("还没有可应用的壁纸或效果"))
         }
         // 四槽位独立效果（2026-12-10, 0xav10086）：每个槽位可各配一种效果；
         // 运行时由 SystemUI 的 FoldEffectRouter 只启动「当前可见槽位」的那一个。
@@ -399,9 +402,13 @@ object FoldControl {
                 FoldSlotEffect.NONE -> Unit
                 FoldSlotEffect.PARALLAX -> {
                     val path = state.renderedPath
-                    if (path.isNullOrBlank() || !File(path).isFile) {
+                    val hasSlotImage = !path.isNullOrBlank() && File(path).isFile
+                    // 功能页的视差背景也可以作为折叠槽位背景；本槽静态图优先。
+                    if (!hasSlotImage && !MaskStore.parallaxExists(ctx)) {
                         return Result.failure(
-                            IllegalStateException("${slot.title}还没有静态壁纸，无法作为视差背景"),
+                            IllegalStateException(
+                                "${slot.title}没有静态图，且 功能 → 视差壁纸 还没有选择背景",
+                            ),
                         )
                     }
                 }

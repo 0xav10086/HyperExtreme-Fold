@@ -177,18 +177,18 @@ class MaskProvider : ContentProvider() {
             return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
         }
         // 「视差壁纸效果」的背景图 —— SystemUI 侧（hook/ParallaxBg）显示时从这儿读流。
-        // 折叠槽位模式：`parallax/<slot>` 只返回该槽位自己的渲染图（四壁纸各自作为视差背景）。
-        // 没有渲染图时必须失败 → 上层保持该槽系统静态图；绝不能回落到全局背景，
-        // 否则四个槽位会显示同一张图（2026-12-10, 0xav10086）。
+        // 折叠槽位模式：`parallax/<slot>` 优先返回该槽位自己的渲染图；
+        // 槽位没有静态图时，回落到 功能 → 视差壁纸 配置的全局背景。
+        // 两者都没有才失败，上层保持系统静态壁纸（2026-12-12, 0xav10086）。
         if (uri.pathSegments.firstOrNull() == PARALLAX_SEGMENT) {
             val slot = uri.pathSegments.getOrNull(1)
             if (slot != null) {
                 val foldSlot = FoldSlot.fromKey(slot)
                     ?: throw FileNotFoundException("未知的折叠槽位: $slot")
-                val bg = FoldControl.renderedFile(appContext, foldSlot)
-                if (!bg.isFile || bg.length() <= 0L) {
-                    throw FileNotFoundException("槽位 ${slot} 还没有渲染图")
-                }
+                val slotFile = FoldControl.renderedFile(appContext, foldSlot)
+                    .takeIf { it.isFile && it.length() > 0L }
+                val bg = slotFile ?: MaskStore.parallaxFile(appContext)
+                if (!bg.isFile) throw FileNotFoundException("槽位 $slot 没有静态图，且还没有视差背景")
                 return ParcelFileDescriptor.open(bg, ParcelFileDescriptor.MODE_READ_ONLY)
             }
             val bg = MaskStore.parallaxFile(appContext)
