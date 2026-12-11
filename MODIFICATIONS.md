@@ -401,4 +401,21 @@ v1 不做两套独立素材；`crop_subject` 仍是系统共享文件（见已�
 - 点击「应用效果配置」后，四个槽位规格正确写入；
 - 锁屏后路由切到 `outer_lock`，Alive 渲染器启动，锁屏正常显示 Alive 卡。
 
+### 阶段 17：静态壁纸独立配置页 1.0.3（2026-12-12）
+
+用户要求：静态壁纸和 Alive 等效果同级，先在功能页配置，折叠页不再弹选图。
+
+- 新增 `DetailPage.StaticWallpaper` 与「功能 → 静态壁纸」入口；
+  该页只配置折叠屏四槽位的静态图与裁剪，不涉及效果分配。
+- `StaticWallpaperDetail.kt`（新增）：四槽位缩略图 + 选图/换图 + 裁剪，
+  底部提供「打开 功能 → 折叠屏四壁纸」。
+- `FoldWallpaperDetail` 移除相册/裁剪逻辑与「选图/换图」：
+  - 每个槽位头部只显示当前效果素材缩略图与「去配置」；
+  - 静态槽位的「去配置」跳 `静态壁纸`，视差/空间/光栅/Alive 跳对应功能页；
+  - 折叠页只保留效果下拉、素材选择、应用与恢复；
+  - 增加 ON_RESUME 重新读取槽位状态，从功能页返回后立即刷新。
+- `MaskDetailActivity` 补 `onNewIntent`：singleTop 下从「去配置 / 打开功能页」跳转时原地切换页面，
+  不再出现“点了没反应”。
+- `versionCode` 升至 `4`，`versionName` 升至 `1.0.3`；`BUILD_TAG` 同步更新。
+
 未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、`MIT_License.md`、`ui/MaskTabs.kt` 的 `OpenSourceLicenses` 清单、`proguard-rules.pro`、`META-INF/xposed/*`。

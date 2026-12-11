@@ -450,6 +450,13 @@ internal fun FunctionHome(onOpen: (DetailPage) -> Unit) {
             title = "Alive壁纸",
             onClick = { onOpen(DetailPage.AliveWallpaper) },
         )
+        // 「静态壁纸」（2026-12-12, 0xav10086）：折叠屏四槽位的静态图配置。
+        // 与「折叠屏四壁纸」分开：这里只选图/裁剪，那里只分配效果并应用。
+        AppEntryCard(
+            packageName = MiuiWallpaperPackageName,
+            title = "静态壁纸",
+            onClick = { onOpen(DetailPage.StaticWallpaper) },
+        )
         // 「折叠屏四壁纸」（2026-12-08, 0xav10086）：内屏/外屏 × 锁屏/桌面四张独立静态壁纸。
         // 与上面三条壁纸链互斥（同一时刻只允许一条生效）。
         AppEntryCard(

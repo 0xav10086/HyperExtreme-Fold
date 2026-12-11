@@ -70,6 +70,9 @@ import java.io.File
  */
 class MaskDetailActivity : ComponentActivity() {
 
+    /** 当前二级页；singleTop 下通过 [onNewIntent] 原地切换。 */
+    private var currentPage by mutableStateOf(DetailPage.MaskReplace)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // 诊断日志（2026-10-31）：用户报「点恢复到系统默认壁纸后二级页会重建」。
         // 有这一行就能一眼分清：重建 = 再出现一条 onCreate；`cfg` 两次对比还能看出是哪一项变了。
@@ -78,7 +81,7 @@ class MaskDetailActivity : ComponentActivity() {
             "DETAIL onCreate hash=${System.identityHashCode(this)} saved=${savedInstanceState != null} " +
                 "cfg=${resources.configuration}",
         )
-        val page = pageFrom(intent)
+        currentPage = pageFrom(intent)
         // 与 MainActivity 同一套系统栏样式（不然深色主题下状态栏图标会看不见）。
         applyAppSystemBars(resolveAppDark(this, MaskPrefs(this).themeMode))
         super.onCreate(savedInstanceState)
@@ -90,9 +93,19 @@ class MaskDetailActivity : ComponentActivity() {
             val controller = rememberThemeController(themeMode, remember { prefs.monetColor })
             // textStyles 与一级页面一致（[HyperTextStyles]，见该文件里的说明）。
             MiuixTheme(controller = controller, textStyles = HyperTextStyles) {
-                MaskDetailScreen(page = page, onClose = { finish() })
+                MaskDetailScreen(page = currentPage, onClose = { finish() })
             }
         }
+    }
+
+    /**
+     * singleTop：从二级页里的「去配置 / 打开功能页」再次打开本 Activity 时，
+     * 不新建实例，而是原地切换页面（2026-12-12, 0xav10086）。
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        currentPage = pageFrom(intent)
     }
 
     /**
@@ -293,6 +306,7 @@ internal fun MaskDetailScreen(page: DetailPage, onClose: () -> Unit) {
                     DetailPage.SpatialWallpaper -> "空间壁纸"
                     DetailPage.RasterWallpaper -> "光栅壁纸"
                     DetailPage.AliveWallpaper -> "Alive壁纸"
+                    DetailPage.StaticWallpaper -> "静态壁纸"
                     DetailPage.SystemUi -> "系统界面"
                     DetailPage.LogoAdjust -> "设置"
                     DetailPage.Licenses -> "第三方许可证"
@@ -370,6 +384,8 @@ internal fun MaskDetailScreen(page: DetailPage, onClose: () -> Unit) {
                     DetailPage.RasterWallpaper -> RasterWallpaperDetail(state)
                     // 「Alive壁纸」（2026-11-07）：照片透镜「启航」，三态（AOD / 锁屏 / 桌面）。
                     DetailPage.AliveWallpaper -> AliveWallpaperDetail(state)
+                    // 「静态壁纸」（2026-12-12）：折叠屏四槽位的静态图配置，与 FoldWallpaper 分离。
+                    DetailPage.StaticWallpaper -> StaticWallpaperDetail()
                     DetailPage.SystemUi -> SystemUiDetail(state)
                     DetailPage.LogoAdjust -> LogoAdjustDetail(state)
                     DetailPage.Licenses -> LicensesDetail()

@@ -4,14 +4,12 @@ package com.frederic22.hyperextreme.ui
 // Copyright (C) 2026 0xav10086
 //
 // 折叠屏四壁纸二级页（新增，2026-12-08，0xav10086）：
-// 四槽位选图 / 裁剪 / 应用 / 恢复。选图复用 [ImagePick]，应用/恢复走 [com.frederic22.hyperextreme.data.RootShell]，
-// 与视差/空间/光栅/Alive 通过 [WallpaperConflict] 互斥。
+// 四槽位效果分配 / 应用 / 恢复。静态图在「功能 → 静态壁纸」配置，
+// 视差/空间/光栅/Alive 素材在各自功能页配置；本页只做槽位分配与应用。
+// 应用/恢复走 [com.frederic22.hyperextreme.data.RootShell]，与其它壁纸链通过 [WallpaperConflict] 互斥。
 
 import android.graphics.Bitmap
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -42,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.frederic22.hyperextreme.data.AliveItem
@@ -60,6 +60,8 @@ import com.frederic22.hyperextreme.data.MaskStore
 import com.frederic22.hyperextreme.data.RasterGroup
 import com.frederic22.hyperextreme.data.RasterStore
 import com.frederic22.hyperextreme.spatial.SpatialDepth
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -75,9 +77,10 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  *
  * 页面结构（最小闭环，视觉沿用上游卡片规范）：
  * 1. 说明卡：功能一句话 + root 提示；
- * 2. 四个槽位卡：缩略图 + 名称 + 状态；点卡片 = 已设置则进裁剪、未设置则选图；右侧「换图」；
- * 3. 动作卡：「应用四张壁纸」（主题色）与「恢复原生壁纸」；
+ * 2. 四个槽位卡：效果素材缩略图 + 名称 + 状态；「去配置」跳对应功能页；
+ * 3. 动作卡：「应用壁纸与效果」与「恢复原生壁纸」；
  * 4. 一级页「当前运行」卡命中折叠屏四壁纸时会路由到本页。
+ * 静态图配置已拆到「功能 → 静态壁纸」页，本页不再弹相册。
  */
 @Composable
 internal fun FoldWallpaperDetail(state: MaskUiState) {
@@ -94,7 +97,6 @@ internal fun FoldWallpaperDetail(state: MaskUiState) {
     var aliveCards by remember { mutableStateOf<List<AliveItem>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
-    var pickSlot by remember { mutableStateOf<FoldSlot?>(null) }
     var showConflict by remember { mutableStateOf(false) }
     var conflictOther by remember { mutableStateOf<RunningWallpaper?>(null) }
     var pendingApply by remember { mutableStateOf(false) }
@@ -114,27 +116,13 @@ internal fun FoldWallpaperDetail(state: MaskUiState) {
         enabled = prefs.foldActive
     }
 
-    val cropLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { reload++ }
-
-    val picker = rememberLauncherForActivityResult(ImagePick.One()) { r ->
-        val uri = ImagePick.consume(ctx, r).firstOrNull()
-            ?: return@rememberLauncherForActivityResult
-        val slot = pickSlot ?: return@rememberLauncherForActivityResult
-        scope.launch {
-            busy = true
-            val result = withContext(Dispatchers.IO) {
-                runCatching { FoldControl.importFromUri(ctx, uri, slot) }
-            }
-            busy = false
-            result.onSuccess {
-                reload++
-                cropLauncher.launch(FoldCropActivity.intent(ctx, slot.key))
-            }.onFailure {
-                Toast.makeText(ctx, "导入失败：${it.message}", Toast.LENGTH_LONG).show()
-            }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) reload++
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     fun doApply() {
@@ -303,18 +291,6 @@ internal fun FoldWallpaperDetail(state: MaskUiState) {
         }
     }
 
-    fun openSlot(slot: FoldSlot, current: FoldSlotState) {
-        if (busy) return
-        if (current.hasImage) {
-            cropLauncher.launch(FoldCropActivity.intent(ctx, slot.key))
-        } else {
-            pickSlot = slot
-            picker.launch(
-                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-            )
-        }
-    }
-
     val effectCount = slots.values.count { it.effect != FoldSlotEffect.NONE }
     val hasAnyImage = slots.values.any { it.hasImage }
     Column(
@@ -332,9 +308,8 @@ internal fun FoldWallpaperDetail(state: MaskUiState) {
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "在这里把功能页配置好的素材分配到内屏 / 外屏的锁屏 / 桌面槽位，再点应用。" +
-                        "视差 / 空间 / 光栅 / Alive 的图片和参数请到各自功能页配置；" +
-                        "只有「静态图片」槽位才需要在本页选图，它同时作为效果未就绪时的兜底。",
+                    text = "本页只负责把功能页配置好的素材分配到内屏 / 外屏的锁屏 / 桌面槽位，再点应用。" +
+                        "静态图请到 功能 → 静态壁纸 配置；视差 / 空间 / 光栅 / Alive 的素材请到各自功能页配置。",
                     style = MiuixTheme.textStyles.body1,
                 )
                 Spacer(Modifier.height(6.dp))
@@ -383,15 +358,6 @@ internal fun FoldWallpaperDetail(state: MaskUiState) {
                 },
                 onSelectRasterGroup = { groupId ->
                     setSlotEffect(slot, FoldSlotEffect.RASTER, groupId)
-                },
-                onOpen = { openSlot(slot, current) },
-                onPick = {
-                    if (!busy) {
-                        pickSlot = slot
-                        picker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
-                    }
                 },
             )
         }
@@ -488,8 +454,6 @@ private fun FoldSlotCard(
     onSelectSpatialKey: (String) -> Unit,
     onSelectAliveId: (String) -> Unit,
     onSelectRasterGroup: (String) -> Unit,
-    onOpen: () -> Unit,
-    onPick: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val haptic = rememberClickHaptic()
@@ -515,7 +479,7 @@ private fun FoldSlotCard(
         FoldSlotEffect.RASTER -> rasterGroup?.coverFile?.absolutePath
         FoldSlotEffect.ALIVE -> aliveItem?.coverFile?.absolutePath
     }
-    val fallbackText = if (isStatic && !state.hasImage) "选图" else "未选择"
+    val fallbackText = if (isStatic && !state.hasImage) "未配置" else "未选择"
     val effectSummary = when (state.effect) {
         FoldSlotEffect.NONE ->
             if (state.hasImage) {
@@ -536,14 +500,14 @@ private fun FoldSlotCard(
             (aliveItem?.let { "卡 ${aliveIndex + 1} · ${aliveStyleLabel(it)}" } ?: "未选择卡")
     }
     val configPage = when (state.effect) {
-        FoldSlotEffect.NONE -> null
+        FoldSlotEffect.NONE -> DetailPage.StaticWallpaper
         FoldSlotEffect.PARALLAX -> DetailPage.ParallaxBg
         FoldSlotEffect.SPATIAL -> DetailPage.SpatialWallpaper
         FoldSlotEffect.RASTER -> DetailPage.RasterWallpaper
         FoldSlotEffect.ALIVE -> DetailPage.AliveWallpaper
     }
     val configLabel = when (state.effect) {
-        FoldSlotEffect.NONE -> ""
+        FoldSlotEffect.NONE -> "静态壁纸"
         FoldSlotEffect.PARALLAX -> "视差壁纸"
         FoldSlotEffect.SPATIAL -> "空间壁纸"
         FoldSlotEffect.RASTER -> "光栅壁纸"
@@ -560,9 +524,9 @@ private fun FoldSlotCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = enabled && isStatic) {
+                    .clickable(enabled = enabled) {
                         haptic()
-                        onOpen()
+                        MaskDetailActivity.start(ctx, configPage)
                     }
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -578,37 +542,21 @@ private fun FoldSlotCard(
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
                 }
-                if (isStatic) {
-                    Text(
-                        text = if (state.hasImage) "换图" else "选图",
-                        color = if (enabled) {
-                            MiuixTheme.colorScheme.primary
-                        } else {
-                            MiuixTheme.colorScheme.disabledOnSurface
-                        },
-                        style = MiuixTheme.textStyles.button,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = enabled) { onPick() }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                    )
-                } else if (configPage != null) {
-                    Text(
-                        text = "去配置",
-                        color = if (enabled) {
-                            MiuixTheme.colorScheme.primary
-                        } else {
-                            MiuixTheme.colorScheme.disabledOnSurface
-                        },
-                        style = MiuixTheme.textStyles.button,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = enabled) {
-                                MaskDetailActivity.start(ctx, configPage)
-                            }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                    )
-                }
+                Text(
+                    text = "去配置",
+                    color = if (enabled) {
+                        MiuixTheme.colorScheme.primary
+                    } else {
+                        MiuixTheme.colorScheme.disabledOnSurface
+                    },
+                    style = MiuixTheme.textStyles.button,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = enabled) {
+                            MaskDetailActivity.start(ctx, configPage)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                )
             }
             // 槽位化 v1.4（2026-12-12）：效果素材来自对应功能页，这里只做分配。
             DropdownRow(
@@ -623,7 +571,7 @@ private fun FoldSlotCard(
                 selectedIndex = effectIndex,
                 onSelect = onSelectEffect,
                 summary = when (state.effect) {
-                    FoldSlotEffect.NONE -> "本槽位选择静态图"
+                    FoldSlotEffect.NONE -> "使用功能页静态壁纸"
                     FoldSlotEffect.PARALLAX -> "使用功能页视差背景；本槽静态图优先"
                     FoldSlotEffect.SPATIAL -> "使用功能页空间缓存"
                     FoldSlotEffect.RASTER -> "使用功能页光栅组"
@@ -713,7 +661,7 @@ private fun FoldSlotCard(
                 if (!state.hasImage && parallaxBg == null) {
                     BasicComponent(
                         title = "视差背景",
-                        summary = "请先在 功能 → 视差壁纸 选择背景，或切回静态图片选择本槽位图片",
+                        summary = "请先在 功能 → 视差壁纸 选择背景，或到 功能 → 静态壁纸 为本槽位选图",
                         enabled = false,
                     )
                 } else {
@@ -722,24 +670,22 @@ private fun FoldSlotCard(
                     )
                 }
             }
-            if (!isStatic && configPage != null) {
-                Text(
-                    text = "打开 功能 → $configLabel",
-                    color = if (enabled) {
-                        MiuixTheme.colorScheme.primary
-                    } else {
-                        MiuixTheme.colorScheme.disabledOnSurface
-                    },
-                    style = MiuixTheme.textStyles.button,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(enabled = enabled) {
-                            MaskDetailActivity.start(ctx, configPage)
-                        }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-            }
+            Text(
+                text = "打开 功能 → $configLabel",
+                color = if (enabled) {
+                    MiuixTheme.colorScheme.primary
+                } else {
+                    MiuixTheme.colorScheme.disabledOnSurface
+                },
+                style = MiuixTheme.textStyles.button,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(enabled = enabled) {
+                        MaskDetailActivity.start(ctx, configPage)
+                    }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            )
         }
     }
 }
@@ -759,7 +705,7 @@ private fun aliveStyleLabel(item: AliveItem): String =
     if (item.style == AliveStore.STYLE_LIUGUANG) "留光" else "启航"
 
 @Composable
-private fun SlotThumbnail(path: String?, fallback: String = "未选择") {
+internal fun SlotThumbnail(path: String?, fallback: String = "未选择") {
     var bitmap by remember(path) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(path) {
         bitmap = withContext(Dispatchers.IO) { FoldControl.decodePreview(path, 256) }
