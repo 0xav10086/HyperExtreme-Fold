@@ -24,8 +24,8 @@ import kotlin.math.min
 /** 显示方式：填满（裁切）/ 适应（留边）。 */
 enum class FoldFitMode { FILL, FIT }
 
-/** 槽位内容类型（2026-12-10：静态 / 视差 / 空间 / 光栅 / Alive）。 */
-enum class FoldSlotEffect { NONE, PARALLAX, SPATIAL, RASTER, ALIVE }
+/** 槽位内容类型（2026-12-10：静态 / 视差 / 空间 / 光栅 / Alive；2026-12-13 增加折叠动态）。 */
+enum class FoldSlotEffect { NONE, PARALLAX, SPATIAL, RASTER, ALIVE, FOLD_VIDEO }
 
 /** 一个槽位的裁剪参数（scale 是相对"刚好铺满"的倍率，1..4）。 */
 data class FoldCrop(
@@ -94,6 +94,8 @@ data class FoldSlotState(
     val spatialKey: String? = null,
     /** Alive 卡 id（仅 effect == ALIVE 时有意义）。 */
     val aliveId: String? = null,
+    /** 动态壁纸素材 id（仅 effect == FOLD_VIDEO 时有意义；2026-12-13）。 */
+    val dynamicId: String? = null,
 ) {
     val hasImage: Boolean get() = !renderedPath.isNullOrBlank()
 }
@@ -132,6 +134,7 @@ object FoldControl {
         var rasterGroupId: String? = null
         var spatialKey: String? = null
         var aliveId: String? = null
+        var dynamicId: String? = null
         if (raw != null) {
             runCatching {
                 val o = JSONObject(raw)
@@ -141,6 +144,7 @@ object FoldControl {
                 rasterGroupId = o.optString("rasterGroupId", "").takeIf { it.isNotEmpty() }
                 spatialKey = o.optString("spatialKey", "").takeIf { it.isNotEmpty() }
                 aliveId = o.optString("aliveId", "").takeIf { it.isNotEmpty() }
+                dynamicId = o.optString("dynamicId", "").takeIf { it.isNotEmpty() }
                 val c = o.optJSONObject("crop")
                 if (c != null) {
                     crop = FoldCrop(
@@ -166,6 +170,7 @@ object FoldControl {
             rasterGroupId = rasterGroupId,
             spatialKey = spatialKey,
             aliveId = aliveId,
+            dynamicId = dynamicId,
         )
     }
 
@@ -201,12 +206,14 @@ object FoldControl {
                 aliveId = aliveId,
                 rasterGroupId = null,
                 spatialKey = null,
+                dynamicId = null,
             )
             val nextHome = homeState.copy(
                 effect = FoldSlotEffect.ALIVE,
                 aliveId = aliveId,
                 rasterGroupId = null,
                 spatialKey = null,
+                dynamicId = null,
             )
             if (nextLock != lockState) {
                 saveState(ctx, lock, nextLock)
@@ -235,6 +242,7 @@ object FoldControl {
         rasterGroupId: String? = null,
         spatialKey: String? = null,
         aliveId: String? = null,
+        dynamicId: String? = null,
     ): Map<FoldSlot, FoldSlotState> {
         val original = FoldSlot.entries.associateWith { loadState(ctx, it) }
         val next = LinkedHashMap(original)
@@ -251,6 +259,7 @@ object FoldControl {
                     aliveId = aid.ifEmpty { null },
                     rasterGroupId = null,
                     spatialKey = null,
+                    dynamicId = null,
                 )
             }
         } else if (effect == FoldSlotEffect.ALIVE) {
@@ -260,6 +269,7 @@ object FoldControl {
                 aliveId = aid.ifEmpty { null },
                 rasterGroupId = null,
                 spatialKey = null,
+                dynamicId = null,
             )
             if (aid.isNotEmpty()) {
                 next[sibling] = siblingState.copy(
@@ -267,6 +277,7 @@ object FoldControl {
                     aliveId = aid,
                     rasterGroupId = null,
                     spatialKey = null,
+                    dynamicId = null,
                 )
             }
         } else {
@@ -275,6 +286,7 @@ object FoldControl {
                 rasterGroupId = if (effect == FoldSlotEffect.RASTER) rasterGroupId else null,
                 spatialKey = if (effect == FoldSlotEffect.SPATIAL) spatialKey else null,
                 aliveId = null,
+                dynamicId = if (effect == FoldSlotEffect.FOLD_VIDEO) dynamicId else null,
             )
             // 锁屏槽离开 Alive：桌面槽的 Alive 一起解除，避免半对 Alive 在解锁时重启。
             if (slot.isLock && siblingState.effect == FoldSlotEffect.ALIVE) {
@@ -283,6 +295,7 @@ object FoldControl {
                     aliveId = null,
                     rasterGroupId = null,
                     spatialKey = null,
+                    dynamicId = null,
                 )
             }
         }
@@ -301,6 +314,7 @@ object FoldControl {
             put("rasterGroupId", state.rasterGroupId.orEmpty())
             put("spatialKey", state.spatialKey.orEmpty())
             put("aliveId", state.aliveId.orEmpty())
+            put("dynamicId", state.dynamicId.orEmpty())
             put("crop", JSONObject().apply {
                 put("scale", state.crop.scale.toDouble())
                 put("offsetX", state.crop.offsetX.toDouble())
@@ -341,6 +355,7 @@ object FoldControl {
                 rasterGroupId = existing.rasterGroupId,
                 spatialKey = existing.spatialKey,
                 aliveId = existing.aliveId,
+                dynamicId = existing.dynamicId,
             )
             saveState(ctx, slot, state)
             return state
@@ -537,6 +552,19 @@ object FoldControl {
                     if (!AodState.enabled(ctx)) {
                         return Result.failure(
                             IllegalStateException("请先在系统设置开启「息屏显示」再应用 Alive"),
+                        )
+                    }
+                }
+                FoldSlotEffect.FOLD_VIDEO -> {
+                    if (!slot.isInner) {
+                        return Result.failure(
+                            IllegalStateException("折叠动态壁纸仅支持内屏锁屏 / 桌面槽位"),
+                        )
+                    }
+                    val item = DynamicStore.load(ctx, state.dynamicId.orEmpty())
+                    if (item == null || item.kind != DynamicKind.FOLD_VIDEO) {
+                        return Result.failure(
+                            IllegalStateException("${slot.title}的折叠动态素材不存在，请重新导入视频"),
                         )
                     }
                 }

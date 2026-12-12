@@ -456,6 +456,13 @@ internal fun FunctionHome(onOpen: (DetailPage) -> Unit) {
             title = "静态壁纸",
             onClick = { onOpen(DetailPage.StaticWallpaper) },
         )
+        // 「折叠动态壁纸」（2026-12-13, 0xav10086）：导入视频自动抽帧，随内屏开合角度播放。
+        // 与四壁纸的其它效果互斥；只允许分配到内屏锁屏 / 桌面槽位。
+        AppEntryCard(
+            packageName = MiuiWallpaperPackageName,
+            title = "折叠动态壁纸",
+            onClick = { onOpen(DetailPage.FoldDynamic) },
+        )
         // 「折叠屏四壁纸」（2026-12-08, 0xav10086）：内屏/外屏 × 锁屏/桌面四张独立静态壁纸。
         // 与上面三条壁纸链互斥（同一时刻只允许一条生效）。
         AppEntryCard(

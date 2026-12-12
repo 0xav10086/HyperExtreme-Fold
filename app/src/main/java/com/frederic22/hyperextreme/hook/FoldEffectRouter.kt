@@ -29,6 +29,7 @@ internal object FoldEffectRouter {
             var lastSlot: String? = null
             var lastSpec: String? = null
             var lastAliveGlobal = false
+            var lastDynamicGlobal = false
             while (true) {
                 try {
                     Thread.sleep(TICK_MS)
@@ -44,6 +45,7 @@ internal object FoldEffectRouter {
                             lastSlot = null
                             lastSpec = null
                             lastAliveGlobal = false
+                            lastDynamicGlobal = false
                         }
                         continue
                     }
@@ -60,6 +62,13 @@ internal object FoldEffectRouter {
                         aliveIdentity(spec) == aliveIdentity(siblingSpec)
                     val reuseGlobal = sameAlivePair && lastAliveGlobal &&
                         lastSlot == sibling.key && aliveIdentity(lastSpec.orEmpty()) == aliveIdentity(spec)
+                    // 折叠动态同理：内屏锁屏+桌面选同一段素材时，一次挂两层，解锁复用不重启。
+                    val dynIdentity = dynamicIdentity(spec)
+                    val sameDynamicPair = dynIdentity != null &&
+                        dynIdentity == dynamicIdentity(siblingSpec)
+                    val reuseDynamic = sameDynamicPair && lastDynamicGlobal &&
+                        lastSlot == sibling.key &&
+                        dynamicIdentity(lastSpec.orEmpty()) == dynIdentity
                     log("可见槽位=${slot.key} 规格=$spec（旧=${lastSlot}/${lastSpec}）")
                     if (reuseGlobal) {
                         setProp(
@@ -69,13 +78,28 @@ internal object FoldEffectRouter {
                         log("复用全局 Alive 链（${slot.key} ↔ ${sibling.key}，不重启渲染器）")
                         lastSlot = slot.key
                         lastSpec = spec
+                        lastDynamicGlobal = false
+                        continue
+                    }
+                    if (reuseDynamic) {
+                        log("复用全局折叠动态链（${slot.key} ↔ ${sibling.key}，不重启渲染器）")
+                        lastSlot = slot.key
+                        lastSpec = spec
+                        lastAliveGlobal = false
                         continue
                     }
                     stopAll(ctx, release = false)
-                    start(ctx, slot, spec, forceGlobalAlive = sameAlivePair)
+                    start(
+                        ctx,
+                        slot,
+                        spec,
+                        forceGlobalAlive = sameAlivePair,
+                        forceGlobalDynamic = sameDynamicPair,
+                    )
                     lastSlot = slot.key
                     lastSpec = spec
                     lastAliveGlobal = sameAlivePair
+                    lastDynamicGlobal = sameDynamicPair
                 } catch (t: Throwable) {
                     log("异常：${t.javaClass.simpleName}: ${t.message}")
                     runCatching { Thread.sleep(500L) }
@@ -97,6 +121,15 @@ internal object FoldEffectRouter {
         val id = p.getOrNull(1).orEmpty()
         if (id.isEmpty()) return null
         return "$id|${p.getOrNull(2).orEmpty()}|${p.getOrNull(3).orEmpty()}"
+    }
+
+    /** 折叠动态规格的身份（fold|id|ver）；其它返回 null。 */
+    private fun dynamicIdentity(spec: String): String? {
+        val p = spec.split('|')
+        if (p.firstOrNull() != "fold") return null
+        val id = p.getOrNull(1).orEmpty()
+        if (id.isEmpty()) return null
+        return "fold|$id|${p.getOrNull(2).orEmpty()}"
     }
 
     /** Alive 规格是否带锁屏景深。 */
@@ -122,6 +155,8 @@ internal object FoldEffectRouter {
         setProp(RasterFlag.PROP_ACTIVE, "0")
         setProp(SpatialFlag.PROP_ACTIVE, "0")
         setProp(AliveFlag.PROP_ACTIVE, "0")
+        // 折叠动态不是属性驱动的常驻链：直接释放 GL 层与传感器。
+        DynamicRenderer.stop()
     }
 
     private fun start(
@@ -129,6 +164,7 @@ internal object FoldEffectRouter {
         slot: FoldSlot,
         spec: String,
         forceGlobalAlive: Boolean = false,
+        forceGlobalDynamic: Boolean = false,
     ) {
         val parts = spec.split('|')
         when (parts.firstOrNull()) {
@@ -140,8 +176,31 @@ internal object FoldEffectRouter {
             "raster" -> startRaster(slot, parts)
             "spatial" -> startSpatial(slot, parts)
             "alive" -> startAlive(slot, parts, forceGlobalAlive)
+            "fold" -> startFoldDynamic(ctx, slot, parts, forceGlobalDynamic)
             else -> Unit
         }
+    }
+
+    private fun startFoldDynamic(
+        ctx: Context,
+        slot: FoldSlot,
+        p: List<String>,
+        forceGlobal: Boolean,
+    ) {
+        if (!slot.isInner) {
+            log("折叠动态仅支持内屏，忽略槽位=${slot.key}")
+            return
+        }
+        val id = p.getOrNull(1).orEmpty()
+        if (id.isEmpty()) return
+        val scope = when {
+            forceGlobal -> MaskPrefs.SPATIAL_SCOPE_GLOBAL
+            slot.isLock -> MaskPrefs.SPATIAL_SCOPE_LOCK
+            else -> MaskPrefs.SPATIAL_SCOPE_DESKTOP
+        }
+        clearHeavy(stopDynamic = false)
+        DynamicRenderer.start(ctx, id, scope, displayId = 0, sourceSlot = slot.key)
+        log("启动折叠动态槽位=${slot.key} id=$id scope=$scope")
     }
 
     private fun startRaster(slot: FoldSlot, p: List<String>) {
@@ -212,10 +271,11 @@ internal object FoldEffectRouter {
         )
     }
 
-    private fun clearHeavy() {
+    private fun clearHeavy(stopDynamic: Boolean = true) {
         setProp(RasterFlag.PROP_ACTIVE, "0")
         setProp(SpatialFlag.PROP_ACTIVE, "0")
         setProp(AliveFlag.PROP_ACTIVE, "0")
+        if (stopDynamic) DynamicRenderer.stop()
     }
 
     /**

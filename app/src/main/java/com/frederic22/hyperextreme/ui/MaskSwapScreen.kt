@@ -147,7 +147,12 @@ private const val BottomFadeAlpha = 0.85f
  */
 internal enum class DetailPage {
     MaskReplace, ParallaxBg, SpatialWallpaper, RasterWallpaper, AliveWallpaper,
-    StaticWallpaper, SystemUi,
+    StaticWallpaper,
+
+    /** 「折叠动态壁纸」二级页（2026-12-13, 0xav10086）：导入视频 → 抽帧 → 分配到内屏槽位。 */
+    FoldDynamic,
+
+    SystemUi,
 
     /** 「LOGO 调整」二级页（2026-12-02）：我的设置页 / 系统更新页 两个 logo 与五个 dimen。 */
     LogoAdjust,

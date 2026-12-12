@@ -489,6 +489,22 @@ HyperOS 3 适配：
 - 配合 1.1.1 的全局 scope 复用，同一对 Alive 解锁不再重启渲染器；
 - 版本 `1.1.2` / versionCode `8`，Tag `8-1.1.2`。
 
+### 阶段 22：折叠动态壁纸 1.1.3（2026-12-13）
+
+新增本 fork 自有的「折叠动态壁纸」：导入视频 → 导入时抽帧 → 内屏按铰链角度插帧。
+
+- `功能 → 折叠动态壁纸`：导入 mp4，抽帧数量 30/60/120，弹簧手感 120/200/320，
+  视频起止区间 0%～100%；角度范围默认 60°～175°；
+- 抽帧在导入阶段完成（`MediaMetadataRetriever.getScaledFrameAtTime`），
+  按视频旋转信息校正方向，存 900×1600 JPEG 序列 + `meta.json`；
+- 新增 `DynamicStore` / `MaskProvider` 的 `dynamic/<id>/meta|frame/<n>|preview` 通道；
+- 新增 `DynamicRenderer`（SystemUI）：`Sensor.TYPE_HINGE_ANGLE`（36）+ 临界阻尼弹簧，
+  角度映射到帧索引，相邻帧交叉淡化；纹理 LRU ±2 预取；挂到壁纸 leash，
+  锁屏/桌面同素材时 `scope=2` 一次挂两层，解锁复用不重启；
+- 折叠页新增「折叠动态壁纸」效果（仅内屏槽位）；内外屏锁屏/桌面互不影响；
+- `FoldSlotState` 增加 `dynamicId`，规格格式 `fold|<素材id>|<ver>`；
+- 版本 `1.1.3` / versionCode `9`，Tag `9-1.1.3`。
+
 未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、`MIT_License.md`、`ui/MaskTabs.kt` 的 `OpenSourceLicenses` 清单、`proguard-rules.pro`、`META-INF/xposed/*`。
 
 

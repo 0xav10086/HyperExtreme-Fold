@@ -12,6 +12,7 @@ package com.frederic22.hyperextreme.data
 //   raster|<组id>|<mirror 0/1>|<panDeg>|<transition>|<settle 0/1>
 //   spatial|<缓存key>|<crop>|<lockDepth 0/1>
 //   alive|<卡id>|<style>|<ver>|<depth 0/1>
+//   fold|<素材id>|<ver>                 （折叠动态壁纸，仅内屏）
 
 import android.content.Context
 import com.frederic22.hyperextreme.spatial.SpatialCrop
@@ -47,6 +48,13 @@ internal object FoldSlotFlag {
                 val depth = slot.isLock && prefs.aliveLockDepth &&
                     (item.lockSubject != null || item.lockMask != null)
                 "alive|$id|${item.style}|${item.imageVer}|${if (depth) 1 else 0}"
+            }
+            FoldSlotEffect.FOLD_VIDEO -> {
+                // 折叠动态只允许内屏；外屏选了也当配置无效，应用时直接报错。
+                if (!slot.isInner) return null
+                val item = DynamicStore.load(ctx, state.dynamicId.orEmpty()) ?: return null
+                if (item.kind != DynamicKind.FOLD_VIDEO) return null
+                "fold|${item.id}|${item.imageVer}"
             }
         }
     }

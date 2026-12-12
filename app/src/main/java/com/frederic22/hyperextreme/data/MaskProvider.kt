@@ -172,6 +172,38 @@ class MaskProvider : ContentProvider() {
             if (!f.isFile) throw FileNotFoundException("文件不存在: $uri")
             return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
         }
+        // 「折叠动态壁纸」（2026-12-13, 0xav10086）：
+        //   content://…/dynamic/<素材id>/meta           —— meta.json（帧数 / 角度区间 / 手感）
+        //   content://…/dynamic/<素材id>/frame/<序号>   —— 抽出来的帧（f_000.jpg …）
+        //   content://…/dynamic/<素材id>/preview        —— 页面预览图
+        // 与 Alive / 光栅同一条理由：SystemUI 进程读不到模块私有目录，只能走 provider。
+        // provider 是导出的 ⇒ 素材 id 与序号都必须严格白名单，序号再用 meta 的 frames 卡上限。
+        if (uri.pathSegments.firstOrNull() == DYNAMIC_SEGMENT) {
+            val id = uri.pathSegments.getOrNull(1).orEmpty()
+            if (!id.matches(RASTER_ID_RE)) throw FileNotFoundException("非法的动态壁纸路径: $uri")
+            val dir = java.io.File(java.io.File(appContext.filesDir, "dynamic"), id)
+            val what = uri.pathSegments.getOrNull(2).orEmpty()
+            val file = when (what) {
+                "meta" -> java.io.File(dir, "meta.json")
+                "preview" -> java.io.File(dir, "preview.jpg")
+                "frame" -> {
+                    val indexStr = uri.pathSegments.getOrNull(3).orEmpty()
+                    if (!indexStr.matches(Regex("^[0-9]{1,3}$"))) {
+                        throw FileNotFoundException("非法的帧序号: $uri")
+                    }
+                    val index = indexStr.toInt()
+                    val frames = runCatching {
+                        org.json.JSONObject(java.io.File(dir, "meta.json").readText())
+                            .optInt("frames", 0)
+                    }.getOrDefault(0)
+                    if (index !in 0 until frames) throw FileNotFoundException("帧序号越界: $uri")
+                    java.io.File(java.io.File(dir, "frames"), String.format("f_%03d.jpg", index))
+                }
+                else -> throw FileNotFoundException("非法的动态壁纸类型: $uri")
+            }
+            if (!file.isFile) throw FileNotFoundException("文件不存在: $uri")
+            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        }
         // 「视差壁纸效果」的背景图 —— SystemUI 侧（hook/ParallaxBg）显示时从这儿读流。
         // 折叠槽位模式：`parallax/<slot>` 优先返回该槽位自己的渲染图；
         // 槽位没有静态图时，回落到 功能 → 视差壁纸 配置的全局背景。
@@ -811,6 +843,9 @@ class MaskProvider : ContentProvider() {
 
         /** 「Alive 壁纸」：`alive/<卡id>/photo`（2026-11-07）。 */
         const val ALIVE_SEGMENT = "alive"
+
+        /** 「折叠动态壁纸」：`dynamic/<素材id>/meta|frame/<n>|preview`（2026-12-13）。 */
+        const val DYNAMIC_SEGMENT = "dynamic"
         private val RASTER_ID_RE = Regex("^[0-9]{6,20}$")
         /**
          * 光栅序号白名单：**1~2 位数字**（0~99）。
