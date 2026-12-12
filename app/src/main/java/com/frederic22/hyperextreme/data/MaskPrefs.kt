@@ -11,8 +11,9 @@ import android.content.SharedPreferences
  */
 class MaskPrefs(context: Context) {
 
+    private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
     val revision: Long
         get() = prefs.getLong(KEY_REVISION, 0L)
@@ -81,8 +82,37 @@ class MaskPrefs(context: Context) {
         get() = prefs.getString(KEY_RASTER_ACTIVE, "").orEmpty()
 
     /** 写入当前使用的光栅组 id；传 null = 取消应用。 */
-    fun setRasterActiveId(id: String?) {
-        prefs.edit().putString(KEY_RASTER_ACTIVE, id.orEmpty()).commit()
+    fun setRasterActiveId(id: String?) = synchronized(HookWallpaperControl) {
+        prefs.edit().apply {
+            putString(KEY_RASTER_ACTIVE, id.orEmpty())
+            advanceHookWallpaperGeneration(HookWallpaperControl.Chain.RASTER)
+            recordDesktopWallpaperId(HookWallpaperControl.Chain.RASTER, id != null)
+        }.commit()
+    }
+
+    internal fun hookWallpaperGeneration(chain: HookWallpaperControl.Chain): Long =
+        prefs.getLong("hook_wallpaper_generation_${chain.name}", 0L)
+
+    internal fun desktopWallpaperId(chain: HookWallpaperControl.Chain): Int =
+        prefs.getInt("hook_desktop_wallpaper_id_${chain.name}", 0)
+
+    internal fun setDesktopWallpaperId(chain: HookWallpaperControl.Chain, id: Int) {
+        prefs.edit().putInt("hook_desktop_wallpaper_id_${chain.name}", id).commit()
+    }
+
+    private fun SharedPreferences.Editor.recordDesktopWallpaperId(chain: HookWallpaperControl.Chain, active: Boolean) {
+        if (active) {
+            putInt("hook_desktop_wallpaper_id_${chain.name}", WallpaperVersion.desktopWallpaperId(appContext))
+        } else {
+            remove("hook_desktop_wallpaper_id_${chain.name}")
+        }
+    }
+
+    private fun android.content.SharedPreferences.Editor.advanceHookWallpaperGeneration(
+        chain: HookWallpaperControl.Chain,
+    ) {
+        val next = maxOf(System.currentTimeMillis(), hookWallpaperGeneration(chain) + 1)
+        putLong("hook_wallpaper_generation_${chain.name}", next)
     }
 
     /**
@@ -238,6 +268,19 @@ class MaskPrefs(context: Context) {
 
     fun setFoldAliveId(id: String?) {
         prefs.edit().putString(KEY_FOLD_ALIVE_ID, id.orEmpty()).commit()
+    }
+
+    /**
+     * 「非全屏 AOD 连续过渡」（2026-12-07，**默认开**）。
+     *
+     * 开 = 桌面按电源键时让系统直接走 AOD 联动动画（跳过 ~720ms 纯黑渐隐）；
+     * 关 = 系统原版行为。消费方在 SystemUI 的 `AliveDesktopAod`（属性 [AliveFlag.PROP_DESK_AOD]）。
+     */
+    val aliveDeskAodOn: Boolean
+        get() = prefs.getBoolean(KEY_ALIVE_DESK_AOD, true)
+
+    fun setAliveDeskAodOn(value: Boolean) {
+        prefs.edit().putBoolean(KEY_ALIVE_DESK_AOD, value).commit()
     }
 
     /**
@@ -411,10 +454,12 @@ class MaskPrefs(context: Context) {
         get() = prefs.getString(KEY_SPATIAL_KEY, "").orEmpty()
 
     /** 生效 / 关闭。传 [key] 为 null 表示关闭。 */
-    fun setSpatialActive(key: String?) {
+    fun setSpatialActive(key: String?) = synchronized(HookWallpaperControl) {
         prefs.edit().apply {
             putBoolean(KEY_SPATIAL_ACTIVE, key != null)
             putString(KEY_SPATIAL_KEY, key.orEmpty())
+            advanceHookWallpaperGeneration(HookWallpaperControl.Chain.SPATIAL)
+            recordDesktopWallpaperId(HookWallpaperControl.Chain.SPATIAL, key != null)
         }.commit()
     }
 
@@ -487,8 +532,12 @@ class MaskPrefs(context: Context) {
     val aliveActiveId: String
         get() = prefs.getString(KEY_ALIVE_ACTIVE, "").orEmpty()
 
-    fun setAliveActiveId(id: String?) {
-        prefs.edit().putString(KEY_ALIVE_ACTIVE, id.orEmpty()).commit()
+    fun setAliveActiveId(id: String?) = synchronized(HookWallpaperControl) {
+        prefs.edit().apply {
+            putString(KEY_ALIVE_ACTIVE, id.orEmpty())
+            advanceHookWallpaperGeneration(HookWallpaperControl.Chain.ALIVE)
+            recordDesktopWallpaperId(HookWallpaperControl.Chain.ALIVE, id != null)
+        }.commit()
     }
 
     /** Alive 卡的显示顺序（逗号分隔的 id）；应用 / 新建置顶后持久化。 */
@@ -553,6 +602,24 @@ class MaskPrefs(context: Context) {
 
     fun setLockScreenButtonOnTop(value: Boolean) {
         prefs.edit().putBoolean(KEY_LOCKSCREEN_BUTTON_TOP, value).commit()
+    }
+
+    // ─────────────────────── AOD 壁纸模糊（2026-12-06） ───────────────────────
+
+    /**
+     * 「AOD 壁纸模糊」主开关，**默认关**。
+     *
+     * 打开后由 `com.android.systemui` 侧（`hook/AodBlur`）消费：AOD 进出时给
+     * `NotificationShadeWindowView` 的 `ViewRootImpl` 下 `BlurUtils.applyBlur(...)`
+     * —— 窗口级背后模糊，AOD 时壁纸（含模块空间/光栅/Alive 的层）一起被糊，锁屏时恢复正常。
+     *
+     * 跨进程走 [AodEffectFlag]（只传开关，不含效果档位）。
+     */
+    val aodEffectOn: Boolean
+        get() = prefs.getBoolean(KEY_AOD_EFFECT_ON, false)
+
+    fun setAodEffectOn(value: Boolean) {
+        prefs.edit().putBoolean(KEY_AOD_EFFECT_ON, value).commit()
     }
 
     // ─────────────────────── LOGO 调整（2026-12-02） ───────────────────────
@@ -1231,6 +1298,8 @@ class MaskPrefs(context: Context) {
         /** 当前使用 Alive 效果的折叠槽位 key 与 Alive 卡 id（2026-12-10；空 = 无）。 */
         const val KEY_FOLD_ALIVE_SLOT = "fold_alive_slot"
         const val KEY_FOLD_ALIVE_ID = "fold_alive_id"
+        /** 「非全屏 AOD 连续过渡」（2026-12-07，默认开）。 */
+        const val KEY_ALIVE_DESK_AOD = "alive_desk_aod"
         const val KEY_RASTER_MAX_ANGLE = "raster_max_angle"
         const val KEY_RASTER_TRANSITION = "raster_transition"
         const val KEY_RASTER_SETTLE = "raster_settle"
@@ -1328,6 +1397,8 @@ class MaskPrefs(context: Context) {
         const val KEY_AUTO_SCREEN_FLASH = "auto_screen_flash"
         /** 「使自定义锁屏按钮显示在上层」—— 作用到 `com.android.systemui` 的开关之一。 */
         const val KEY_LOCKSCREEN_BUTTON_TOP = "lockscreen_button_on_top"
+        /** 「AOD 壁纸模糊」主开关（2026-12-06，默认关）。 */
+        const val KEY_AOD_EFFECT_ON = "aod_effect_on"
         /** 「LOGO 调整」：我的设置页开关（2026-12-02，默认关）。 */
         const val KEY_LOGO_SETTINGS_ON = "logo_settings_on"
         /** 「LOGO 调整」：系统更新页开关（2026-12-02，默认关）。 */

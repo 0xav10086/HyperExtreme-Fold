@@ -470,7 +470,7 @@ private fun FoldSlotCard(
         FoldSlotEffect.SPATIAL -> spatialCandidate?.cover?.absolutePath
         FoldSlotEffect.RASTER -> rasterGroup?.coverFile?.absolutePath
         FoldSlotEffect.ALIVE -> if (slot.isHome) {
-            aliveItem?.effectiveDesktop?.absolutePath ?: aliveItem?.coverFile?.absolutePath
+            aliveItem?.desktopSource?.absolutePath ?: aliveItem?.coverFile?.absolutePath
         } else {
             aliveItem?.coverFile?.absolutePath
         }
@@ -621,7 +621,7 @@ private fun FoldSlotCard(
                     )
                     aliveItem?.let {
                         val imagePart = if (slot.isHome) {
-                            if (it.effectiveDesktop != null && it.desktop != null && !it.followLock) {
+                            if (it.desktop != null && !it.followLock) {
                                 "桌面图"
                             } else {
                                 "桌面图（与锁屏一致）"

@@ -105,12 +105,13 @@ object RasterFlag {
             "setprop $PROP_SETTLE ${if (settle) 1 else 0}; " +
             "setprop $PROP_MIRROR ${if (mirror) 1 else 0}; " +
             "setprop $PROP_FOLD_DISPLAY ${foldDisplay.coerceIn(-1, 1)}"
-        Thread {
-            val r = runCatching { RootShell.run(script) }.getOrNull()
+        HookWallpaperControl.publish {
+            val stop = if (active) "" else HookWallpaperControl.stopCommand(HookWallpaperControl.Chain.RASTER)
+            val r = runCatching { RootShell.run(script + "; " + stop) }.getOrNull()
             if (r == null || !r.ok) {
                 android.util.Log.w("HyperExtreme", "RasterFlag: setprop 失败（${r?.output?.take(160) ?: "异常"}）")
             }
-        }.start()
+        }
     }
 
     /** 渲染器自报"正在出帧"（由 `RasterRenderer` 调；属性只用于诊断）。 */

@@ -149,12 +149,8 @@ class MaskProvider : ContentProvider() {
             val slot = uri.pathSegments.getOrNull(2).orEmpty()
             // depth = 锁屏景深主体：优先 AICR 抠像，没有就用用户导入的遮罩/主体
             val name = when (slot) {
-                // desk = 桌面图。**「桌面与锁屏一致」开着时返回空**（2026-11-16 修）：
-                // 从前这里无条件返回 `desktop` 字段 ⇒ 勾选「一致」后渲染器仍读到旧桌面图
-                // （`deskBmp != null` ⇒ `sameLayer=false` + `deskTex=旧图`）⇒ 桌面还是原来那张。
-                // 与 `aod` 槽同款语义：空串过不了白名单正则 ⇒ 404 ⇒ 渲染器回落锁屏图。
                 "desk" -> if (o?.optBoolean("followLock", false) == true) {
-                    ""
+                    o.optString("lock")
                 } else {
                     o?.optString("desktop").orEmpty()
                 }
@@ -296,6 +292,8 @@ class MaskProvider : ContentProvider() {
                 // 折叠槽位 Alive（2026-12-10, 0xav10086）。
                 putString(KEY_FOLD_ALIVE_SLOT, prefs.foldAliveSlot)
                 putString(KEY_FOLD_ALIVE_ID, prefs.foldAliveId)
+                putLongArray(KEY_HOOK_WALLPAPER_GENERATIONS,
+                    HookWallpaperControl.Chain.entries.map(prefs::hookWallpaperGeneration).toLongArray())
                 // 「视差效果覆盖桌面」（2026-10-21）—— 消费方：miwallpaper / SystemUI 的解锁动画抑制。
                 putBoolean(KEY_PARALLAX_COVER_DESKTOP, prefs.parallaxCoverDesktop)
                 // 「强制锁屏元素深浅模式」—— 主开关 + 6 个元素的档位（消费方：SystemUI 侧的深浅注入）。
@@ -469,17 +467,23 @@ class MaskProvider : ContentProvider() {
             // 只更新「空间壁纸基准」（同上；2026-10-29）。
             METHOD_SPATIAL_FP -> {
                 val value = extras?.getString(KEY_SPATIAL_FP).orEmpty()
-                if (value.isNotEmpty()) prefs.setSpatialWallpaperFp(value)
+                synchronized(HookWallpaperControl) {
+                    val expected = extras?.getLong(KEY_HOOK_WALLPAPER_GENERATION)
+                    if (value.isNotEmpty() && (expected == null ||
+                            expected == prefs.hookWallpaperGeneration(HookWallpaperControl.Chain.SPATIAL)
+                        )
+                    ) prefs.setSpatialWallpaperFp(value)
+                }
                 Bundle.EMPTY
             }
 
             // **换壁纸 → 无条件关闭空间壁纸**（2026-10-29，用户定：不做开关）。
             //
             // 收尾与手动「关闭替换」**共用同一套**（`SpatialControl.disable`）：
-            // 改 prefs（active/key + 清基准）→ 推系统属性 → toast → 延迟重启壁纸进程。
+            // 改 prefs（active/key + 清基准）→ 推系统属性 → toast。
             // 区别只有文案。`disable` 内部会兜底切主线程（`call` 跑在 binder 线程）。
             METHOD_SPATIAL_AUTO_OFF -> {
-                SpatialControl.disable(appContext, "检测到壁纸变化，空间壁纸已自动关闭")
+                SpatialControl.disable(appContext, "检测到壁纸变化，空间壁纸已自动关闭", expectedGeneration = extras?.getLong(KEY_HOOK_WALLPAPER_GENERATION))
                 // 折叠槽位空间也一起收尾（2026-12-10）。
                 if (prefs.foldSpatialKey.isNotEmpty()) FoldSpatialControl.disable(appContext)
                 Bundle.EMPTY
@@ -491,7 +495,7 @@ class MaskProvider : ContentProvider() {
             // 清 active/key + 清基准 → 推系统属性（SystemUI 轮询到 active=0 自己拆层）。
             // 服务模式不额外 `WallpaperManager.clear()` —— 系统已经把壁纸换掉了。
             METHOD_RASTER_AUTO_OFF -> {
-                RasterControl.disable(appContext, "检测到壁纸变化，光栅壁纸已自动关闭")
+                RasterControl.disable(appContext, "检测到壁纸变化，光栅壁纸已自动关闭", expectedGeneration = extras?.getLong(KEY_HOOK_WALLPAPER_GENERATION))
                 // 折叠槽位光栅也一起收尾（2026-12-09）。
                 if (prefs.foldRasterGroup.isNotEmpty()) FoldRasterControl.disable(appContext)
                 Bundle.EMPTY
@@ -500,13 +504,30 @@ class MaskProvider : ContentProvider() {
             // 只更新「光栅壁纸基准」（hook 侧惰性补记 / 判据升级用）。不碰开关与指令号。
             METHOD_RASTER_FP -> {
                 val value = extras?.getString(KEY_RASTER_FP).orEmpty()
-                if (value.isNotEmpty()) prefs.setRasterWallpaperFp(value)
+                synchronized(HookWallpaperControl) {
+                    val expected = extras?.getLong(KEY_HOOK_WALLPAPER_GENERATION)
+                    if (value.isNotEmpty() && (expected == null ||
+                            expected == prefs.hookWallpaperGeneration(HookWallpaperControl.Chain.RASTER)
+                        )
+                    ) prefs.setRasterWallpaperFp(value)
+                }
                 Bundle.EMPTY
             }
 
-            // **换壁纸 → 无条件关闭 Alive 壁纸**（2026-11-07，与光栅同语义）。
+            METHOD_ALIVE_CROP -> Bundle().apply {
+                val id = arg?.takeIf { it.matches(RASTER_ID_RE) } ?: return@apply
+                val dir = java.io.File(AliveStore.root(appContext), id)
+                val meta = runCatching { org.json.JSONObject(java.io.File(dir, "meta.json").readText()) }
+                    .getOrNull() ?: return@apply
+                putFloatArray("lockCrop", AliveCrop.encode(AliveCrop.read(meta, "lockCrop")))
+                putFloatArray("desktopCrop", AliveCrop.encode(AliveStore.readDesktopCrop(meta)))
+                putBoolean("followLock", meta.optBoolean("followLock", false))
+                putBoolean("desktopBlur", meta.optBoolean("desktopBlur", false))
+            }
+
+            // **换壁纸 → 无条件关闭 Alive 壁纸**（与光栅同语义）。
             METHOD_ALIVE_AUTO_OFF -> {
-                AliveControl.disable(appContext, "检测到壁纸变化，Alive壁纸已自动关闭")
+                AliveControl.disable(appContext, "检测到壁纸变化，Alive壁纸已自动关闭", expectedGeneration = extras?.getLong(KEY_HOOK_WALLPAPER_GENERATION))
                 // 折叠槽位 Alive 也一起收尾（2026-12-10）。
                 if (prefs.foldAliveId.isNotEmpty()) FoldAliveControl.disable(appContext)
                 Bundle.EMPTY
@@ -515,39 +536,52 @@ class MaskProvider : ContentProvider() {
             // 只更新「Alive 壁纸基准」（惰性补记 / 判据升级用）。
             METHOD_ALIVE_FP -> {
                 val value = extras?.getString(KEY_ALIVE_FP).orEmpty()
-                if (value.isNotEmpty()) prefs.setAliveWallpaperFp(value)
+                synchronized(HookWallpaperControl) {
+                    val expected = extras?.getLong(KEY_HOOK_WALLPAPER_GENERATION)
+                    if (value.isNotEmpty() && (expected == null ||
+                            expected == prefs.hookWallpaperGeneration(HookWallpaperControl.Chain.ALIVE)
+                        )
+                    ) prefs.setAliveWallpaperFp(value)
+                }
                 Bundle.EMPTY
             }
 
-            // **壁纸进程重启 → 无条件关闭当前那条链**（2026-11-15，用户要求）。
-            //
-            // 为什么必须关：我们的层是壁纸 leash 的子层，进程一重启父层连同子层一起销毁，
-            // 而空间 / 光栅的渲染器**没有** leash 自检 ⇒ 属性还是 active=1、进程还在跑，
-            // 屏幕上却什么都没有（真机日志：13:37:04 挂载 → 13:37:18 进程重启 → 之后再无挂载）。
-            //
-            // 三条链互斥，`disable` 内部都有「已经关着就什么都不做（不重复 toast）」的早退
-            // ⇒ 只有真正在跑的那一条会执行 + 弹「因壁纸进程重启，XX已自动关闭」。
-            //
-            // ⚠️ `restartProcess = false`：进程**刚刚**重启过，再排一刀 killall 是多余动作，
-            // 还会把用户紧接着的「应用」推进重载窗口（见 [WallpaperProc]）。
+            METHOD_DESKTOP_WALLPAPER_CHECK -> {
+                if (android.os.Binder.getCallingUid() != android.os.Process.SYSTEM_UID) return Bundle.EMPTY
+                val wallpaperId = arg?.toIntOrNull()?.takeIf { it > 0 } ?: return Bundle.EMPTY
+                val generations = extras?.getLongArray(KEY_HOOK_WALLPAPER_GENERATIONS) ?: return Bundle.EMPTY
+                for (chain in HookWallpaperControl.Chain.entries) {
+                    val generation = generations.getOrNull(chain.ordinal)?.takeIf { it >= 0 } ?: continue
+                    HookWallpaperControl.checkDesktopWallpaper(appContext, chain, wallpaperId, generation)
+                }
+                Bundle.EMPTY
+            }
+
+            // 父层已换代，只回收那一轮模块状态。
             METHOD_WALLPAPER_RESTART -> {
-                SpatialControl.disable(
-                    appContext,
-                    "因壁纸进程重启，空间壁纸已自动关闭",
-                    restartProcess = false,
-                )
-                // 折叠槽位空间也一起收尾（2026-12-10）。
+                val expected = extras?.getLongArray(KEY_HOOK_WALLPAPER_GENERATIONS)
+                if (expected != null) {
+                    expected.getOrNull(HookWallpaperControl.Chain.SPATIAL.ordinal)
+                        ?.let { SpatialControl.disable(appContext, "因壁纸进程重启，空间壁纸已自动关闭", it) }
+                    expected.getOrNull(HookWallpaperControl.Chain.RASTER.ordinal)
+                        ?.let { RasterControl.disable(appContext, "因壁纸进程重启，光栅壁纸已自动关闭", it) }
+                    expected.getOrNull(HookWallpaperControl.Chain.ALIVE.ordinal)
+                        ?.let { AliveControl.disable(appContext, "因壁纸进程重启，Alive壁纸已自动关闭", it) }
+                }
+                // 折叠槽位也一起收尾（2026-12-10）。
                 if (prefs.foldSpatialKey.isNotEmpty()) FoldSpatialControl.disable(appContext)
-                RasterControl.disable(appContext, "因壁纸进程重启，光栅壁纸已自动关闭")
-                // 折叠槽位光栅也一起收尾（2026-12-09）。
                 if (prefs.foldRasterGroup.isNotEmpty()) FoldRasterControl.disable(appContext)
-                AliveControl.disable(
-                    appContext,
-                    "因壁纸进程重启，Alive壁纸已自动关闭",
-                    restartProcess = false,
-                )
-                // 折叠槽位 Alive 也一起收尾（2026-12-10）。
                 if (prefs.foldAliveId.isNotEmpty()) FoldAliveControl.disable(appContext)
+                Bundle.EMPTY
+            }
+
+            METHOD_ALIVE_AOD_OFF -> {
+                if (!AodState.enabled(appContext)) {
+                    AliveControl.disable(
+                        appContext, "息屏显示已关闭，Alive壁纸已自动关闭",
+                        extras?.getLong(KEY_HOOK_WALLPAPER_GENERATION),
+                    )
+                }
                 Bundle.EMPTY
             }
 
@@ -610,6 +644,7 @@ class MaskProvider : ContentProvider() {
     }
 
     companion object {
+        const val METHOD_ALIVE_CROP = "alive_crop"
         const val AUTHORITY = "io.github.bemlyav86happy.hyperextreme.fold.provider"
         const val METHOD_CONFIG = "config"
         /** 只读「解除景深遮挡限制」开关（零副作用，见 [call]）。 */
@@ -670,6 +705,7 @@ class MaskProvider : ContentProvider() {
          * `debug.hyperextreme.wp_pid`，一变就调这里）。arg = 新 pid，只用于日志。
          */
         const val METHOD_WALLPAPER_RESTART = "wallpaper_restart"
+        const val METHOD_DESKTOP_WALLPAPER_CHECK = "desktop_wallpaper_check"
 
         /** [METHOD_PARALLAX_AUTO_OFF] 回执 bundle 里的指令号键（与广播 extra 同名，hook 拿到后发广播用）。 */
         const val KEY_PARALLAX_TOKEN = "token"
@@ -738,6 +774,9 @@ class MaskProvider : ContentProvider() {
         /** 当前使用 Alive 效果的折叠槽位 key 与 Alive 卡 id（2026-12-10；空 = 无）。 */
         const val KEY_FOLD_ALIVE_SLOT = "fold_alive_slot"
         const val KEY_FOLD_ALIVE_ID = "fold_alive_id"
+        const val KEY_HOOK_WALLPAPER_GENERATIONS = "hook_wallpaper_generations"
+        const val KEY_HOOK_WALLPAPER_GENERATION = "hook_wallpaper_generation"
+        const val METHOD_ALIVE_AOD_OFF = "alive_aod_off"
 
         /** 「视差效果覆盖桌面」（2026-10-21 加，默认关）。 */
         const val KEY_PARALLAX_COVER_DESKTOP = "parallax_cover_desktop"

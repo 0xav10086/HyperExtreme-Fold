@@ -31,7 +31,7 @@ internal const val DeveloperGithubUrl = "https://github.com/0xav10086/HyperExtre
  * 可选平台列表（fork 只有 GitHub 一项）。
  */
 private val PlatformEntries = listOf(
-    "打开Github" to DeveloperGithubUrl,
+    "打开GitHub" to DeveloperGithubUrl,
 )
 
 /**

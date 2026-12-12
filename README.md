@@ -36,6 +36,8 @@ HyperExtreme Fold 是一款 LSPosed 美化模块，在保留上游 HyperExtreme 
 
 **本 fork 维护者 @0xav10086：[GitHub](https://github.com/0xav10086)**
 
+**支持上游作者：[爱发电](https://afdian.com/a/Frederic22)**
+
 模块内有检测更新功能，如果想收到更新提示，可以打开“自动检测更新”选项（更新源指向本 fork 的 GitHub Releases）。
 
 <p align="center">

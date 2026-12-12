@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.util.Log
 import android.view.View
 import com.frederic22.hyperextreme.data.MaskPrefs
+import com.frederic22.hyperextreme.data.MaskProvider
 import com.frederic22.hyperextreme.data.MaskRole
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
@@ -102,7 +103,24 @@ class HookEntry : XposedModule() {
             // **进程代际标记**（2026-11-15）：放在所有 hook 之前 —— 即使下面的探针一个都没装上，
             // 「壁纸进程重启」这件事也必须能被 SystemUI 侧的 [WallpaperProcWatch] 看见
             // （它靠 pid 变化触发"当前链自动关闭"）。
-            runCatching { markWallpaperProcess() }
+            //
+            // ⚠️ **必须先认进程名**（2026-12-05 修，用户拍板）：`param.packageName` 的语义是
+            // 「哪个包的代码就绪了」，**不是**「当前进程属于哪个包」。`com.android.settings:search`
+            // 会加载 miwallpaper 的类（壁纸缩略图 / 预览那条链），LSPosed 于是在那个进程里也回调
+            // 一次 `packageName = "com.miui.miwallpaper"` ⇒ 把**设置进程的 pid** 写进 `wp_pid`
+            // ⇒ SystemUI 判成「壁纸进程重启」并误关当前链。
+            // 真机日志三次全是它：12-04 18:32（19091）/ 12-04 22:01（32097）/ 12-05 19:52（27903），
+            // 而壁纸主进程（pid 4802）从开机第 14.9 秒起一直没死。
+            // 只有真正的壁纸主进程才有资格改这一代标记；拿不到进程名就**不写**（宁可漏报，不可误关）。
+            if (isWallpaperProcess()) {
+                runCatching { markWallpaperProcess() }
+            } else {
+                HookRuntime.log(
+                    "WALLPAPER_PROC 跳过写代际标记：本进程=" +
+                        runCatching { android.app.Application.getProcessName() }.getOrNull() +
+                        "，不是壁纸主进程",
+                )
+            }
             // 【只读探针】miwallpaper「是否同一张壁纸」判定（2026-10-21）。
             // 只打印、不修改任何返回值；用途见 WallpaperProbe 类注释。
             HookRuntime.log("miwallpaper 包就绪：安装探针 + 视差覆盖桌面（动画抑制）")
@@ -185,6 +203,20 @@ class HookEntry : XposedModule() {
             .getOrNull() == KEYGUARD_EDITOR_PROCESS
 
     /**
+     * 当前进程是否就是 `com.miui.miwallpaper` **主进程**（子进程不算）—— 2026-12-05 新增。
+     *
+     * 只用于给 [markWallpaperProcess] 把关：`onPackageReady` 的 `param.packageName` 只表示
+     * "哪个包的代码就绪"，`com.android.settings:search` 也会为 miwallpaper 回调一次，
+     * 无条件写 `wp_pid` 会让 SystemUI 把设置进程的 pid 当成"壁纸进程重启"（详见调用点注释）。
+     *
+     * 拿不到进程名（返回 null）时判 `false` —— 漏报一次重启只是自愈晚一点，
+     * 误报却会直接把用户正在用的链关掉，两边代价不对称。
+     */
+    private fun isWallpaperProcess(): Boolean =
+        runCatching { android.app.Application.getProcessName() }
+            .getOrNull() == WALLPAPER_PACKAGE
+
+    /**
      * `com.android.systemui` 侧的链之一：让锁屏长按浮出的「自定义锁屏」按钮压在下沉的通知之上（本进程另有 `LockScreenTone` / `ParallaxBg` 两条独立链，互不依赖）。
      *
      * 跟"替换模板文件"那条链完全无关（作用域 2026-09-28 扩到 SystemUI 就是为了它），
@@ -239,6 +271,16 @@ class HookEntry : XposedModule() {
         // **插件 classloader 加载在本进程**（logcat：`27090 D AODView : ...`，27090 就是 SystemUI），
         // 所以 hook 必须装这里，且只能按类名认人。见 [AliveAodHost]。
         runCatching { AliveAodHost.install(this, loader) }
+        // Alive 灭屏竞态保护（2026-12-07，移植自 CikeSeven fork `1f90ffd`）：桌面按电源键时
+        // `scrim=KEYGUARD` 常早于 `doWallpaperBlackAnim` 几毫秒到达，仅靠 `!screenOn()` 挡不住，
+        // 会把「桌面进 AOD」劫持成「锁屏进 AOD」。只写时间戳，不改系统 doze 流程。
+        guard("Alive 灭屏竞态保护") { AliveSleepGuard.install(this, loader) }
+        guard("Alive AOD 时钟遮蔽") { AliveAodClockGate.install(this, loader) }
+        guard("Alive AOD 壁纸交接") { AliveAodWallpaperBridge.install(this, loader) }
+        // 「非全屏 AOD 连续过渡」（2026-12-07，移植自 CikeSeven fork `1f90ffd`）：桌面按电源键时
+        // 把系统的 `mScreenOffNeedLinkageAnim` 置 true、`dozeAfterScreenOff` 置 false，
+        // 跳过 ~720ms 纯黑渐隐直接走 linkage 动画。开关 `debug.hyperextreme.alive_desk_aod`。
+        guard("Alive 桌面直进AOD") { AliveDesktopAod.install(this, loader) }
         // **HyperMusicCover 共存**（2026-11-14，判据重做见 [Coexist]）。
         //
         // MC 的封面**就是锁屏壁纸纹理**（它 hook 壁纸进程的 `ImageEngineImpl` 换掉要上传的
@@ -299,11 +341,21 @@ class HookEntry : XposedModule() {
         // 变了就说明我们的层全成了孤儿（父 leash 被销毁），经 provider 通知 App 自动关闭当前链。
         // 只在某条链生效时判断，空闲期不打扰。见 [WallpaperProcWatch]。
         runCatching { WallpaperProcWatch.start() }
-        // **临时探针**（2026-11-08）：量 AOD 时钟的实际位置（日志前缀 AODCLOCK）。
-        // 挂在下面通用 `View#onAttachedToWindow` 里按类名前缀认人 ——
+        // 「AOD 壁纸模糊」（2026-12-06 用户要求）：方案从「miwallpaper 换壁纸效果」改成
+        // **SystemUI 窗口级背后模糊** —— AOD 进出时给 `NotificationShadeWindowView` 的
+        // ViewRootImpl 下 `BlurUtils.applyBlur(...)`，壁纸（含空间/光栅/Alive 层）一起被糊。
+        // 系统合成器完成，不依赖 GL 时序（详见 `AodBlur` 类注释）。
+        guard("AOD 壁纸模糊") { AodBlur.install(this, loader) }
+        // AOD 时钟探针（2026-11-08 加，日志前缀 AODCLOCK）：挂在下面通用的
+        // `View#onAttachedToWindow` 里，按「类名 com.miui.aod.* + 有 mAodClock 字段」认人 ——
         // 实测 `Class.forName("com.miui.aod.AODView", 宿主loader)` 找不到
         // （AOD 的类由它自己的 classloader 加载，宿主 loader 看不见）。
-        // 只打日志、不改行为；验证完连同 AodClockProbe.kt 一起删。
+        // ⚠️ **旧的「验证完连同 AodClockProbe.kt 一起删」已作废**（2026-12-09 更正）：
+        //   * 测量部分（球心对齐时钟）2026-11-22 已停用（`AliveRenderer.AOD_CLOCK_FOLLOW = false`），
+        //     但**计划以后复活**，所以值仍在写 `AliveGlCore.aodCenterY`；
+        //   * `isCandidate()` 是**现在唯一在用的职责** —— 同分支里紧接着调用的
+        //     `AliveAodHost.onAodViewAttached(view)` 全靠它认 AOD 宿主（修「从桌面进 AOD 全黑」），
+        //     删掉整个文件会让那条修复失效。详见《02》§3.15.12。
         // GL 渲染探针（2026-10-22 验证完成）：已确认「自建 SurfaceControl + EGL + glClear + swapBuffers
         // + reparent 到壁纸层」全链路可用，屏幕上能看到半透明洋红块。
         // **平时保持关闭**，需要重验时把下面这行改成 true。
@@ -343,6 +395,7 @@ class HookEntry : XposedModule() {
             // 退出封面时淡回来。不置 `lastKey = null` —— 否则恢复时会当成"新 key"重建整条链。
             var musicYielded = false
             HookRuntime.log("SPATIAL 轮询已启动（监听属性 ${com.frederic22.hyperextreme.data.SpatialFlag.PROP_ACTIVE}）")
+            var lastStop = ""
             while (true) {
                 try {
                     // **250ms 节拍 + 可被唤醒**（v1.22.102）：原来是 `sleep(1000)` ——
@@ -353,6 +406,17 @@ class HookEntry : XposedModule() {
                         runCatching { Coexist.tickLock.wait(250L) }
                     }
                     tick++
+                    val stop = HookRuntime.systemProperty(
+                        com.frederic22.hyperextreme.data.HookWallpaperControl.Chain.SPATIAL.stopProperty,
+                    )
+                    if (stop != lastStop) {
+                        lastStop = stop
+                        if (lastKey != null) {
+                            SpatialRenderer.stop()
+                            lastKey = null
+                        }
+                        SpatialForegroundHider.onWallpaperStopped()
+                    }
                     // **主通道 = 系统属性**（2026-10-23）：SystemUI 里读模块 prefs 不可靠 ——
                     // 实测 `getRemotePreferences` 是陈旧快照（prefs 里 true，读出来 false），
                     // `openRemoteFile` 干脆读不到任何文件。属性所有进程都能读、不需要 Context。
@@ -488,6 +552,7 @@ class HookEntry : XposedModule() {
             HookRuntime.log(
                 "RASTER 轮询已启动（监听属性 ${com.frederic22.hyperextreme.data.RasterFlag.PROP_ACTIVE}）",
             )
+            var lastStop = ""
             while (true) {
                 try {
                     // 可被 `Coexist.setState` 的 `notifyAll` 立刻唤醒（v1.22.102）
@@ -495,6 +560,17 @@ class HookEntry : XposedModule() {
                         runCatching { Coexist.tickLock.wait(250L) }
                     }
                     tick++
+                    val stop = HookRuntime.systemProperty(
+                        com.frederic22.hyperextreme.data.HookWallpaperControl.Chain.RASTER.stopProperty,
+                    )
+                    if (stop != lastStop) {
+                        lastStop = stop
+                        if (lastKey != null) {
+                            RasterRenderer.stop()
+                            lastKey = null
+                        }
+                        SpatialForegroundHider.onWallpaperStopped()
+                    }
                     val active = HookRuntime.systemProperty(
                         com.frederic22.hyperextreme.data.RasterFlag.PROP_ACTIVE,
                     ).trim() == "1"
@@ -635,6 +711,7 @@ class HookEntry : XposedModule() {
             HookRuntime.log(
                 "ALIVE 轮询已启动（监听属性 ${com.frederic22.hyperextreme.data.AliveFlag.PROP_ACTIVE}）",
             )
+            var lastStop = ""
             while (true) {
                 try {
                     // 可被 `Coexist.setState` 的 `notifyAll` 立刻唤醒（v1.22.102）
@@ -642,6 +719,17 @@ class HookEntry : XposedModule() {
                         runCatching { Coexist.tickLock.wait(250L) }
                     }
                     tick++
+                    val stop = HookRuntime.systemProperty(
+                        com.frederic22.hyperextreme.data.HookWallpaperControl.Chain.ALIVE.stopProperty,
+                    )
+                    if (stop != lastStop) {
+                        lastStop = stop
+                        if (lastKey != null) {
+                            AliveRenderer.stop()
+                            lastKey = null
+                        }
+                        SpatialForegroundHider.onWallpaperStopped()
+                    }
                     if (tick % 8 == 1) {
                         val c = HookRuntime.appContext()
                         if (c == null && ctxWarn < 3) {
@@ -722,6 +810,17 @@ class HookEntry : XposedModule() {
                         // 模块侧 prefs 由 App 启动自检 / ContentObserver 收敛（跨进程改不了）。
                         if (!aodOff) {
                             aodOff = true
+                            if (active) runCatching {
+                                val context = HookRuntime.appContext() ?: return@runCatching
+                                val config = HookRuntime.config(context) ?: return@runCatching
+                                val index = com.frederic22.hyperextreme.data.HookWallpaperControl.Chain.ALIVE.ordinal
+                                context.contentResolver.call(
+                                    MaskProvider.configUri(), MaskProvider.METHOD_ALIVE_AOD_OFF, null,
+                                    android.os.Bundle().apply {
+                                        putLong(MaskProvider.KEY_HOOK_WALLPAPER_GENERATION, config.hookWallpaperGenerations[index])
+                                    },
+                                )
+                            }
                             if (lastKey != null) {
                                 HookRuntime.log("ALIVE 息屏显示已关闭 → 停止渲染器")
                                 AliveRenderer.stop()
@@ -1983,7 +2082,7 @@ class HookEntry : XposedModule() {
          * 起因：排查时连续几轮都只能看到旧的「已挂」日志，无法区分"没装新包"和"新逻辑没跑到"。
          * **每次改动都更新它。**
          */
-    const val BUILD_TAG = "2026-12-12.08-10 / 1.0.4 (5)（fork：HyperExtreme Fold；Alive 支持折叠桌面槽，按槽位使用锁屏/桌面画面）"
+    const val BUILD_TAG = "2026-12-13 / 1.1.0 (6)（fork：HyperExtreme Fold；合并上游 v1.1 Alive/AOD/桌面模糊）"
         /** 第二个作用域（2026-09-28 起）：只为了锁屏那个「自定义锁屏」按钮的层级。 */
         const val SYSTEM_UI_PACKAGE = "com.android.systemui"
 

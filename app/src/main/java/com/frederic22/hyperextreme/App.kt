@@ -5,6 +5,7 @@ import android.database.ContentObserver
 import android.os.SystemClock
 import com.frederic22.hyperextreme.data.AliveControl
 import com.frederic22.hyperextreme.data.AliveFlag
+import com.frederic22.hyperextreme.data.AodEffectFlag
 import com.frederic22.hyperextreme.data.AodState
 import com.frederic22.hyperextreme.data.FoldControl
 import com.frederic22.hyperextreme.data.FoldFlag
@@ -134,6 +135,9 @@ class App : Application() {
                     runCatching { FoldSlotFlag.pushAll(this, foldStates) }
                 }.apply { isDaemon = true }.start()
             }
+            // 「AOD 壁纸模糊」（2026-12-06）：同样是 `debug.*` 属性、不持久化，
+            // 重启后靠这里补回，否则 SystemUI 侧的 hook 读不到值 ⇒ AOD 不会模糊。
+            AodEffectFlag.push(prefs.aodEffectOn)
             // 开关开着但图可能失效（重装/换图）——启动时再推一次给 miwallpaper。
             if (prefs.parallaxCoverDesktop) {
                 Thread { runCatching { ParallaxFeed.push(this) } }.apply { isDaemon = true }.start()
@@ -163,6 +167,9 @@ class App : Application() {
                 style = aliveItem?.style ?: com.frederic22.hyperextreme.data.AliveStore.STYLE_QIHANG,
                 ver = aliveItem?.imageVer.orEmpty(),
             )
+            // 「非全屏 AOD 连续过渡」（2026-12-07）：同样是 debug.* 属性、不持久化，
+            // 重启后靠这里补回；SystemUI 侧 AliveDesktopAod 读它决定要不要覆写系统灭屏路径。
+            AliveFlag.pushDeskAod(prefs.aliveDeskAodOn)
             // AOD 在「运行中被关掉」：App 进程活着时这里能立刻响应；
             // 进程不在时由 SystemUI 侧的 ALIVE 轮询兜底（先停渲染，下次进 App 由上面的自检收敛）。
             aodObserver = AodState.observe(this) { on ->

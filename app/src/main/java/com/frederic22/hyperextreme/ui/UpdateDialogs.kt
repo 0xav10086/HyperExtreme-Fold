@@ -20,7 +20,7 @@ import top.yukonga.miuix.kmp.theme.LocalDismissState
  * 仓库 https://github.com/0xav10086/HyperExtreme-Fold/releases。详见 MODIFICATIONS.md。
  */
 internal val ReleaseEntries = listOf(
-    "打开Github Release" to UpdateChecker.RELEASE_GITHUB,
+    "打开GitHub Releases" to UpdateChecker.RELEASE_GITHUB,
 )
 
 /**
