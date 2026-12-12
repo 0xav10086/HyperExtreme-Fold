@@ -215,14 +215,6 @@ internal fun FoldWallpaperDetail(state: MaskUiState) {
                 }
             }
             FoldSlotEffect.ALIVE -> {
-                if (!slot.isLock) {
-                    Toast.makeText(
-                        ctx,
-                        "Alive 目前只支持锁屏槽位（AOD/锁屏）",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                    return
-                }
                 if (aid == null) {
                     Toast.makeText(
                         ctx,
@@ -477,7 +469,11 @@ private fun FoldSlotCard(
         FoldSlotEffect.PARALLAX -> state.renderedPath ?: parallaxBg?.absolutePath
         FoldSlotEffect.SPATIAL -> spatialCandidate?.cover?.absolutePath
         FoldSlotEffect.RASTER -> rasterGroup?.coverFile?.absolutePath
-        FoldSlotEffect.ALIVE -> aliveItem?.coverFile?.absolutePath
+        FoldSlotEffect.ALIVE -> if (slot.isHome) {
+            aliveItem?.effectiveDesktop?.absolutePath ?: aliveItem?.coverFile?.absolutePath
+        } else {
+            aliveItem?.coverFile?.absolutePath
+        }
     }
     val fallbackText = if (isStatic && !state.hasImage) "未配置" else "未选择"
     val effectSummary = when (state.effect) {
@@ -575,7 +571,7 @@ private fun FoldSlotCard(
                     FoldSlotEffect.PARALLAX -> "使用功能页视差背景；本槽静态图优先"
                     FoldSlotEffect.SPATIAL -> "使用功能页空间缓存"
                     FoldSlotEffect.RASTER -> "使用功能页光栅组"
-                    FoldSlotEffect.ALIVE -> "使用功能页 Alive 卡（仅锁屏槽位）"
+                    FoldSlotEffect.ALIVE -> "使用功能页 Alive 卡；锁屏槽用锁屏图/AOD，桌面槽用桌面图"
                 },
                 enabled = enabled,
             )
@@ -616,7 +612,7 @@ private fun FoldSlotCard(
                     DropdownRow(
                         title = "Alive 卡",
                         options = aliveCards.mapIndexed { index, item ->
-                            "卡 ${index + 1} · ${aliveStyleLabel(item)} · 锁屏"
+                            "卡 ${index + 1} · ${aliveStyleLabel(item)} · 锁屏/桌面"
                         },
                         selectedIndex = aliveIndex,
                         onSelect = { index -> onSelectAliveId(aliveCards[index].id) },
@@ -624,9 +620,17 @@ private fun FoldSlotCard(
                         enabled = enabled,
                     )
                     aliveItem?.let {
+                        val imagePart = if (slot.isHome) {
+                            if (it.effectiveDesktop != null && it.desktop != null && !it.followLock) {
+                                "桌面图"
+                            } else {
+                                "桌面图（与锁屏一致）"
+                            }
+                        } else {
+                            "锁屏图 · " + if (it.aodFollowLock) "AOD 跟随锁屏" else "AOD 独立"
+                        }
                         EffectAssetDescription(
-                            text = "卡 ${aliveIndex + 1} · ${aliveStyleLabel(it)} · 锁屏图" +
-                                " · " + if (it.aodFollowLock) "AOD 跟随锁屏" else "AOD 独立",
+                            text = "卡 ${aliveIndex + 1} · ${aliveStyleLabel(it)} · $imagePart",
                         )
                     }
                 }

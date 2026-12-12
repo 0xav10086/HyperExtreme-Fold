@@ -22,8 +22,9 @@ object AliveFlag {
     /**
      * 生效范围：与空间 / 光栅同值域（0 锁屏 / 1 桌面 / 2 全局）。
      *
-     * Alive 目前**没有界面开关**，固定推 [MaskPrefs.SPATIAL_SCOPE_GLOBAL]：
-     * 锁屏、桌面、AOD 都要有画面，缺任何一条都会在切换时露系统壁纸。
+     * 普通 Alive 功能固定推 [MaskPrefs.SPATIAL_SCOPE_GLOBAL]：锁屏、桌面、AOD 都要有画面。
+     * 折叠四壁纸的 Alive 槽位由 `FoldEffectRouter` 按槽位改写：锁屏槽=0，桌面槽=1
+     * （2026-12-12, 0xav10086）。
      */
     const val PROP_SCOPE = "debug.hyperextreme.alive_scope"
 

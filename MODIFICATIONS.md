@@ -418,4 +418,19 @@ v1 不做两套独立素材；`crop_subject` 仍是系统共享文件（见已�
   不再出现“点了没反应”。
 - `versionCode` 升至 `4`，`versionName` 升至 `1.0.3`；`BUILD_TAG` 同步更新。
 
+### 阶段 18：Alive 支持折叠桌面槽 1.0.4（2026-12-12）
+
+用户反馈：Alive 在 HE 里本来有锁屏 / 桌面 / AOD 三态，但折叠页 Alive 只显示锁屏，
+应该直接复用 功能 → Alive壁纸 的完整配置，按槽位使用对应画面。
+
+- 取消 Alive 对折叠槽位的「仅锁屏」限制：
+  - 锁屏槽：scope=0，挂锁屏 leash（锁屏图 + AOD + 景深主体）；
+  - 桌面槽：scope=1，挂桌面 leash，使用卡片的桌面图；没有桌面图时回落锁屏图；
+  - 桌面槽不推景深主体开关（景深只属于锁屏槽）。
+- `FoldControl.apply` / `FoldSlotFlag.buildSpec` 不再拒绝桌面槽 Alive；
+  `FoldEffectRouter.startAlive` 按槽位设置 scope；`FoldAliveControl.enable` 同步支持。
+- 折叠页 Alive 预览：锁屏槽显示锁屏图/AOD 描述，桌面槽显示桌面图（或“与锁屏一致”）。
+- Alive 卡下拉仍只选卡，具体配置完全来自 功能 → Alive壁纸；折叠页不复制配置。
+- `versionCode` 升至 `5`，`versionName` 升至 `1.0.4`；`BUILD_TAG` 同步更新。
+
 未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、`MIT_License.md`、`ui/MaskTabs.kt` 的 `OpenSourceLicenses` 清单、`proguard-rules.pro`、`META-INF/xposed/*`。

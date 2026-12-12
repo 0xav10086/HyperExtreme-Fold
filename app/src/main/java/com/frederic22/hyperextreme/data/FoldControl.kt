@@ -431,11 +431,6 @@ object FoldControl {
                     )
                 }
                 FoldSlotEffect.ALIVE -> {
-                    if (!slot.isLock) {
-                        return Result.failure(
-                            IllegalStateException("Alive 目前只支持锁屏槽位（AOD/锁屏）"),
-                        )
-                    }
                     if (!FoldAliveControl.isConfigured(ctx, state.aliveId.orEmpty())) {
                         return Result.failure(
                             IllegalStateException("${slot.title}选择的 Alive 卡不存在或没有锁屏图"),

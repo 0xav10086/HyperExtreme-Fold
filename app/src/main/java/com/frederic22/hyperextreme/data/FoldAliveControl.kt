@@ -3,9 +3,10 @@ package com.frederic22.hyperextreme.data
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 0xav10086
 //
-// 槽位化改造：Alive 壁纸绑定到折叠屏四壁纸的锁屏槽位（2026-12-10, 0xav10086）。
-// v1 只支持锁屏槽位（保留 AOD + 锁屏 + 景深主体）；桌面继续由该槽位的静态图兜底。
-// Alive 的 AOD/锁屏是三态链里不可拆的部分，因此不做「桌面槽 Alive」。
+// 槽位化改造：Alive 壁纸可绑定到折叠屏四壁纸的锁屏或桌面槽位（2026-12-12, 0xav10086）。
+// - 锁屏槽：挂锁屏 leash（锁屏图 + AOD + 景深主体）；
+// - 桌面槽：挂桌面 leash，使用卡片的桌面图；没有桌面图时回落锁屏图。
+// 配置仍完全来自 功能 → Alive壁纸 的卡，折叠页只负责选卡与应用。
 
 import android.content.Context
 
@@ -14,7 +15,7 @@ import android.content.Context
  *
  * - 开启前提：指定的 Alive 卡存在且有锁屏图（[AliveStore]），系统息屏显示已开启。
  * - 开启：写 `fold_alive_slot` / `fold_alive_id`，推 `FoldFlag.PROP_ALIVE`，
- *   并通过 [AliveFlag] 下发 key / style / ver / 景深 / 锁屏作用域 / 内或外屏。
+ *   并通过 [AliveFlag] 下发 key / style / ver / 景深 / 槽位对应的锁屏或桌面作用域 / 内或外屏。
  * - 关闭：清槽位与卡 id，推 `AliveFlag.push(false, …)` 让轮询线程停止渲染器。
  *
  * 注意：**不走** [AliveControl.disable] —— 那个会延迟重启 miwallpaper 清残留层；
@@ -33,13 +34,8 @@ object FoldAliveControl {
 
     fun isActive(ctx: Context): Boolean = MaskPrefs(ctx).foldAliveId.isNotEmpty()
 
-    /** 开启指定锁屏槽位的 Alive；失败时返回可展示的原因。 */
+    /** 开启指定槽位的 Alive；失败时返回可展示的原因。 */
     fun enable(ctx: Context, slot: FoldSlot, id: String): Result<Unit> {
-        if (!slot.isLock) {
-            return Result.failure(
-                IllegalStateException("Alive 目前只支持锁屏槽位（AOD/锁屏）"),
-            )
-        }
         val item = AliveStore.list(ctx, MaskPrefs(ctx).aliveGroupOrder)
             .firstOrNull { it.id == id && it.usable }
             ?: return Result.failure(IllegalStateException("Alive 卡不存在或没有锁屏图"))
@@ -52,7 +48,11 @@ object FoldAliveControl {
         AliveFlag.push(
             active = true,
             key = id,
-            scope = MaskPrefs.SPATIAL_SCOPE_LOCK,
+            scope = if (slot.isLock) {
+                MaskPrefs.SPATIAL_SCOPE_LOCK
+            } else {
+                MaskPrefs.SPATIAL_SCOPE_DESKTOP
+            },
             depth = hasDepth,
             style = item.style,
             ver = item.imageVer,

@@ -40,11 +40,11 @@ internal object FoldSlotFlag {
                     if (prefs.spatialLockDepth) "1" else "0"
             }
             FoldSlotEffect.ALIVE -> {
-                if (!slot.isLock) return null
                 val id = state.aliveId.orEmpty()
                 val item = AliveStore.list(ctx, prefs.aliveGroupOrder)
                     .firstOrNull { it.id == id && it.usable } ?: return null
-                val depth = prefs.aliveLockDepth &&
+                // 景深主体只属于锁屏槽；桌面槽使用桌面图，不推景深开关。
+                val depth = slot.isLock && prefs.aliveLockDepth &&
                     (item.lockSubject != null || item.lockMask != null)
                 "alive|$id|${item.style}|${item.imageVer}|${if (depth) 1 else 0}"
             }

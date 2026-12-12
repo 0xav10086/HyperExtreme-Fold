@@ -137,16 +137,17 @@ internal object FoldEffectRouter {
     }
 
     private fun startAlive(slot: FoldSlot, p: List<String>) {
-        if (!slot.isLock) return
         val id = p.getOrNull(1).orEmpty()
         if (id.isEmpty()) return
         val style = p.getOrNull(2)?.toIntOrNull() ?: 0
         val ver = p.getOrNull(3).orEmpty()
         val depth = p.getOrNull(4) == "1"
         val display = if (slot.isInner) 0 else 1
+        // 锁屏槽挂锁屏 leash（含 AOD）；桌面槽挂桌面 leash，使用卡片的桌面图。
+        val scope = if (slot.isLock) MaskPrefs.SPATIAL_SCOPE_LOCK else MaskPrefs.SPATIAL_SCOPE_DESKTOP
         clearHeavy()
         setProp(AliveFlag.PROP_KEY, id)
-        setProp(AliveFlag.PROP_SCOPE, MaskPrefs.SPATIAL_SCOPE_LOCK.toString())
+        setProp(AliveFlag.PROP_SCOPE, scope.toString())
         setProp(AliveFlag.PROP_STYLE, style.toString())
         setProp(AliveFlag.PROP_VER, ver)
         setProp(AliveFlag.PROP_DEPTH, if (depth) "1" else "0")
