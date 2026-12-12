@@ -1,4 +1,5 @@
 package com.frederic22.hyperextreme.hook
+import android.os.Build
 
 import android.os.Handler
 import android.os.Looper
@@ -87,6 +88,10 @@ internal object AliveDesktopAod {
     @Volatile private var lastLandscape: Boolean? = null
 
     fun install(module: XposedModule, loader: ClassLoader): Boolean {
+        if (Build.VERSION.SDK_INT < 37) {
+            HookRuntime.log("$TAG HyperOS 3 不支持非全屏 AOD 连续过渡，跳过安装")
+            return false
+        }
         hostLoader = loader
         // wakeObserver 的灭屏时间戳由 `hook/AliveSleepGuard` 单独负责（2026-12-07 已先落地），
         // 这里只做「桌面直进 AOD 联动」本身，避免重复 hook。

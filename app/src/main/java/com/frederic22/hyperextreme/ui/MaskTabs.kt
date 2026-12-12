@@ -1687,19 +1687,22 @@ internal fun SystemUiDetail(state: MaskUiState) {
         // `NotificationShadeWindowView` 的 ViewRootImpl 下 `BlurUtils.applyBlur(...)`，
         // 壁纸（含模块空间/光栅/Alive 的层）一起被糊，锁屏时恢复。
         // 只剩「模糊」一档，原来那个七档下拉与 summary 都已按用户要求删掉。
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp)
-                .padding(top = 12.dp),
-            insideMargin = PaddingValues(0.dp),
-        ) {
-            SwitchRow(
-                title = "全屏AOD壁纸模糊",
-                summary = "Alive壁纸应用时不生效",
-                checked = state.aodEffectOn,
-                onCheckedChange = { state.applyAodEffectOn(it) },
-            )
+        // OS4（API 37）才开始有窗口级 AOD 模糊；HyperOS 3 上隐藏，避免无效开关。
+        if (Build.VERSION.SDK_INT >= 37) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .padding(top = 12.dp),
+                insideMargin = PaddingValues(0.dp),
+            ) {
+                SwitchRow(
+                    title = "全屏AOD壁纸模糊",
+                    summary = "Alive壁纸应用时不生效",
+                    checked = state.aodEffectOn,
+                    onCheckedChange = { state.applyAodEffectOn(it) },
+                )
+            }
         }
     }
 }

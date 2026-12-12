@@ -1,4 +1,5 @@
 package com.frederic22.hyperextreme.hook
+import android.os.Build
 
 import android.os.Handler
 import android.os.Looper
@@ -83,6 +84,10 @@ internal object AodBlur {
     private var passBlurRefreshInstalled = false
 
     fun install(module: XposedModule, loader: ClassLoader): Boolean = try {
+        if (Build.VERSION.SDK_INT < 37) {
+            HookRuntime.log("AOD_BLUR HyperOS 3 不支持窗口级 AOD 模糊，跳过安装")
+            return false
+        }
         val blurCls = Class.forName(CLS_BLUR, false, loader)
         val rootCls = Class.forName(CLS_VIEW_ROOT, false, loader)
         passBlurRefreshInstalled = installPassBlurRefresh(module)

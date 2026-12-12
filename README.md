@@ -61,6 +61,8 @@ HyperExtreme Fold 是一款 LSPosed 美化模块，在保留上游 HyperExtreme 
 
 折叠屏四壁纸在 HyperOS 3.0.304（MIX Fold 3，Android 16）上验证，四个槽位与四种效果均已测试。
 
+> 上游 v1.1 的「非全屏AOD连续过渡」「全屏AOD壁纸模糊」「AOD壁纸交接」依赖 HyperOS 4 的类/方法；本项目只适配 HyperOS 3，这些选项在 OS3 上隐藏或跳过，其余 Alive 显示区域与桌面模糊功能保留。
+
 ## 使用说明
 
 对于需要LSPosed的功能，请先提前勾选并重启所有推荐作用域（初次安装及模块更新时），再使用对应功能。

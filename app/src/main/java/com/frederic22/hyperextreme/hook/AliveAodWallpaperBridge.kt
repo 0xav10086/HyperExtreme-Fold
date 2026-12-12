@@ -1,4 +1,5 @@
 package com.frederic22.hyperextreme.hook
+import android.os.Build
 
 import android.annotation.SuppressLint
 import android.content.res.Configuration
@@ -35,6 +36,10 @@ internal object AliveAodWallpaperBridge {
     private var hideTask: Runnable? = null
 
     fun install(module: XposedModule, loader: ClassLoader) {
+        if (Build.VERSION.SDK_INT < 37) {
+            HookRuntime.log("$TAG HyperOS 3 不支持 AOD 壁纸交接，跳过安装")
+            return
+        }
         val shader = Class.forName("com.android.keyguard.screenfade.DisplayStateShaderController", false, loader)
         val helper = shader.getDeclaredField("displayAreaHelper").apply { isAccessible = true }
         val init = shader.getDeclaredMethod("initScreenFadeLayer", Int::class.javaPrimitiveType)

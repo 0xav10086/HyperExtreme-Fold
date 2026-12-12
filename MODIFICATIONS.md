@@ -433,4 +433,31 @@ v1 不做两套独立素材；`crop_subject` 仍是系统共享文件（见已�
 - Alive 卡下拉仍只选卡，具体配置完全来自 功能 → Alive壁纸；折叠页不复制配置。
 - `versionCode` 升至 `5`，`versionName` 升至 `1.0.4`；`BUILD_TAG` 同步更新。
 
+### 阶段 19：合并上游 HyperExtreme v1.1（2026-12-13）
+
+上游 `8d79ce1984`（`feat:v1.1`）带来 60 个文件、约 3210 行新增：
+Alive 显示区域调整、Alive 桌面模糊、非全屏 AOD 连续过渡、全屏 AOD 壁纸模糊、
+三条壁纸链统一启停/清理、Alive/Raster/Spatial 渲染器更新、miuix 0.9.5-rc05。
+
+合并方式：
+- 在临时分支用上游 patch 重建 `upstream-1.1`，再合并到基于 1.0.4 的 `merge-1.1`；
+- 14 个冲突逐个解决：保留 fork 身份/更新源/自制素材/折叠四壁纸；
+- 同时保留上游新增的状态通道、HookWallpaperControl、AOD 旗标、
+  AliveCrop/AliveDesktopBlur/CoverBitmap、WallpaperLayerCleanup 与新渲染器逻辑；
+- `AliveFlag` / `RasterFlag` / `SpatialFlag` 保留我们的 `PROP_FOLD_DISPLAY`，
+  同时改用上游的 `HookWallpaperControl.publish` 和 stop command；
+- `MaskPrefs` / `MaskProvider` / `HookRuntime` 同时保留折叠槽位键与上游
+  `hookWallpaperGenerations`、AOD 开关、Alive crop/desktopBlur 字段；
+- `App.kt` 同时补推 FoldFlag/FoldSlotFlag 与上游 AodEffectFlag/AliveDeskAod；
+- `AliveRenderer` 采用上游 `AliveCrop.screenSize` 与 AOD 逻辑，保留 fork 的 AUTHORITY。
+
+HyperOS 3 适配：
+- 上游「非全屏AOD连续过渡」「全屏AOD壁纸模糊」「AOD壁纸交接」依赖 OS4（API 37）
+  的字段/方法；本 fork 只适配 OS3，因此在 OS3 上：
+  - `AliveDesktopAod` / `AodBlur` / `AliveAodWallpaperBridge` 安装时跳过；
+  - SystemUI 页的「全屏AOD壁纸模糊」、Alive 页的「非全屏AOD连续过渡」隐藏；
+  - 其余 Alive 显示区域、桌面模糊、统一启停/清理保留。
+- 版本：`1.1.0` / versionCode `6`，Tag `6-1.1.0`。
+
 未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、`MIT_License.md`、`ui/MaskTabs.kt` 的 `OpenSourceLicenses` 清单、`proguard-rules.pro`、`META-INF/xposed/*`。
+

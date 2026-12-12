@@ -1,4 +1,5 @@
 package com.frederic22.hyperextreme.ui
+import android.os.Build
 
 import android.content.SharedPreferences
 import android.os.Handler
@@ -461,25 +462,26 @@ internal fun AliveWallpaperDetail(state: MaskUiState) {
                     }
                 },
             )
-            // 「非全屏 AOD 连续过渡」：与上面同一张卡（用户要求放在锁屏景深下面）。
-            // 改完立即推属性；`AliveDesktopAod.refresh()` 会在下次 startInternal 时读新值。
-            SwitchRow(
-                title = "非全屏AOD连续过渡",
-                summary = "如果该选项造成系统行为异常，请关闭",
-                checked = deskAod,
-                onCheckedChange = { on ->
-                    deskAod = on
-                    prefs.setAliveDeskAodOn(on)
-                    com.frederic22.hyperextreme.data.AliveFlag.pushDeskAod(on)
-                    if (activeId.isNotEmpty()) {
-                        Toast.makeText(
-                            ctx,
-                            "应用范围将在下一次应用时生效",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    }
-                },
-            )
+            // 「非全屏 AOD 连续过渡」依赖 OS4 的 DozeServiceHost 字段；HyperOS 3 上隐藏。
+            if (Build.VERSION.SDK_INT >= 37) {
+                SwitchRow(
+                    title = "非全屏AOD连续过渡",
+                    summary = "如果该选项造成系统行为异常，请关闭",
+                    checked = deskAod,
+                    onCheckedChange = { on ->
+                        deskAod = on
+                        prefs.setAliveDeskAodOn(on)
+                        com.frederic22.hyperextreme.data.AliveFlag.pushDeskAod(on)
+                        if (activeId.isNotEmpty()) {
+                            Toast.makeText(
+                                ctx,
+                                "应用范围将在下一次应用时生效",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                )
+            }
         }
 
         // 「清除所有Alive壁纸组合」独立成一张卡 + 语义红 + 无箭头（照光栅 / 空间）

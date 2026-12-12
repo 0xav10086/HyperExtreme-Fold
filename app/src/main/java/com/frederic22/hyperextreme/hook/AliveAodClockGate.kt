@@ -1,5 +1,7 @@
 package com.frederic22.hyperextreme.hook
 
+import android.os.Build
+
 import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
@@ -83,6 +85,10 @@ internal object AliveAodClockGate {
     }
 
     fun install(module: XposedModule, loader: ClassLoader) {
+        if (Build.VERSION.SDK_INT < 37) {
+            HookRuntime.log("ALIVE_AOD_CLOCK HyperOS 3 不支持 AOD 时钟遮蔽，跳过安装")
+            return
+        }
         val clock = Class.forName("com.android.keyguard.clock.KeyguardClockContainer", false, loader)
         val animation = clock.declaredMethods.first { it.name == "doAnimationToAod" }
         module.hook(animation).intercept(object : XposedInterface.Hooker {
