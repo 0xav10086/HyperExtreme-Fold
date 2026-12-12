@@ -28,6 +28,7 @@ internal object FoldEffectRouter {
         Thread {
             var lastSlot: String? = null
             var lastSpec: String? = null
+            var lastAliveGlobal = false
             while (true) {
                 try {
                     Thread.sleep(TICK_MS)
@@ -42,6 +43,7 @@ internal object FoldEffectRouter {
                             stopAll(ctx, release = !foldActive)
                             lastSlot = null
                             lastSpec = null
+                            lastAliveGlobal = false
                         }
                         continue
                     }
@@ -49,11 +51,31 @@ internal object FoldEffectRouter {
                     val spec = HookRuntime.systemProperty(FoldSlotFlag.specProp(slot))
                         .trim().ifEmpty { "none" }
                     if (slot.key == lastSlot && spec == lastSpec) continue
+                    val sibling = sibling(slot)
+                    val siblingSpec = HookRuntime.systemProperty(FoldSlotFlag.specProp(sibling))
+                        .trim().ifEmpty { "none" }
+                    // 同一个 Alive 卡同时用于锁屏槽和桌面槽时，用全局 scope 一次挂两层；
+                    // 锁屏↔桌面切换只复用已运行的全链，避免 stop/start 造成解锁闪一下。
+                    val sameAlivePair = aliveIdentity(spec) != null &&
+                        aliveIdentity(spec) == aliveIdentity(siblingSpec)
+                    val reuseGlobal = sameAlivePair && lastAliveGlobal &&
+                        lastSlot == sibling.key && aliveIdentity(lastSpec.orEmpty()) == aliveIdentity(spec)
                     log("可见槽位=${slot.key} 规格=$spec（旧=${lastSlot}/${lastSpec}）")
+                    if (reuseGlobal) {
+                        setProp(
+                            AliveFlag.PROP_DEPTH,
+                            if (aliveDepth(spec) || aliveDepth(siblingSpec)) "1" else "0",
+                        )
+                        log("复用全局 Alive 链（${slot.key} ↔ ${sibling.key}，不重启渲染器）")
+                        lastSlot = slot.key
+                        lastSpec = spec
+                        continue
+                    }
                     stopAll(ctx, release = false)
-                    start(ctx, slot, spec)
+                    start(ctx, slot, spec, forceGlobalAlive = sameAlivePair)
                     lastSlot = slot.key
                     lastSpec = spec
+                    lastAliveGlobal = sameAlivePair
                 } catch (t: Throwable) {
                     log("异常：${t.javaClass.simpleName}: ${t.message}")
                     runCatching { Thread.sleep(500L) }
@@ -61,6 +83,26 @@ internal object FoldEffectRouter {
             }
         }.apply { isDaemon = true }.start()
         log("已启动（按当前可见槽位选择效果）")
+    }
+
+    /** 同一屏幕的另一个槽位（锁屏 ↔ 桌面）。 */
+    private fun sibling(slot: FoldSlot): FoldSlot = FoldSlot.fromKey(
+        "${if (slot.isInner) "inner" else "outer"}_${if (slot.isLock) "home" else "lock"}",
+    ) ?: slot
+
+    /** Alive 规格的身份（id|style|ver）；非 Alive 返回 null。 */
+    private fun aliveIdentity(spec: String): String? {
+        val p = spec.split('|')
+        if (p.firstOrNull() != "alive") return null
+        val id = p.getOrNull(1).orEmpty()
+        if (id.isEmpty()) return null
+        return "$id|${p.getOrNull(2).orEmpty()}|${p.getOrNull(3).orEmpty()}"
+    }
+
+    /** Alive 规格是否带锁屏景深。 */
+    private fun aliveDepth(spec: String): Boolean {
+        val p = spec.split('|')
+        return p.firstOrNull() == "alive" && p.getOrNull(4) == "1"
     }
 
     /** 当前可见槽位：display 0 宽度判内外屏，KeyguardManager 判断锁屏/桌面。 */
@@ -82,7 +124,12 @@ internal object FoldEffectRouter {
         setProp(AliveFlag.PROP_ACTIVE, "0")
     }
 
-    private fun start(ctx: Context, slot: FoldSlot, spec: String) {
+    private fun start(
+        ctx: Context,
+        slot: FoldSlot,
+        spec: String,
+        forceGlobalAlive: Boolean = false,
+    ) {
         val parts = spec.split('|')
         when (parts.firstOrNull()) {
             "parallax" -> {
@@ -92,7 +139,7 @@ internal object FoldEffectRouter {
             }
             "raster" -> startRaster(slot, parts)
             "spatial" -> startSpatial(slot, parts)
-            "alive" -> startAlive(slot, parts)
+            "alive" -> startAlive(slot, parts, forceGlobalAlive)
             else -> Unit
         }
     }
@@ -136,15 +183,21 @@ internal object FoldEffectRouter {
         log("启动空间槽位=${slot.key} key=$key scope=$scope display=$display")
     }
 
-    private fun startAlive(slot: FoldSlot, p: List<String>) {
+    private fun startAlive(slot: FoldSlot, p: List<String>, forceGlobal: Boolean) {
         val id = p.getOrNull(1).orEmpty()
         if (id.isEmpty()) return
         val style = p.getOrNull(2)?.toIntOrNull() ?: 0
         val ver = p.getOrNull(3).orEmpty()
-        val depth = p.getOrNull(4) == "1"
+        val siblingSpec = HookRuntime.systemProperty(FoldSlotFlag.specProp(sibling(slot)))
+            .trim().ifEmpty { "none" }
+        val depth = p.getOrNull(4) == "1" || aliveDepth(siblingSpec)
         val display = if (slot.isInner) 0 else 1
-        // 锁屏槽挂锁屏 leash（含 AOD）；桌面槽挂桌面 leash，使用卡片的桌面图。
-        val scope = if (slot.isLock) MaskPrefs.SPATIAL_SCOPE_LOCK else MaskPrefs.SPATIAL_SCOPE_DESKTOP
+        // 同一张卡同时用于锁屏+桌面时挂全局两层；否则按槽位挂锁屏或桌面。
+        val scope = when {
+            forceGlobal -> MaskPrefs.SPATIAL_SCOPE_GLOBAL
+            slot.isLock -> MaskPrefs.SPATIAL_SCOPE_LOCK
+            else -> MaskPrefs.SPATIAL_SCOPE_DESKTOP
+        }
         clearHeavy()
         setProp(AliveFlag.PROP_KEY, id)
         setProp(AliveFlag.PROP_SCOPE, scope.toString())
@@ -153,7 +206,10 @@ internal object FoldEffectRouter {
         setProp(AliveFlag.PROP_DEPTH, if (depth) "1" else "0")
         setProp(AliveFlag.PROP_FOLD_DISPLAY, display.toString())
         setProp(AliveFlag.PROP_ACTIVE, "1")
-        log("启动 Alive 槽位=${slot.key} key=$id style=$style display=$display")
+        log(
+            "启动 Alive 槽位=${slot.key} key=$id style=$style display=$display scope=$scope" +
+                if (forceGlobal) "（锁屏+桌面同卡，全局链）" else "",
+        )
     }
 
     private fun clearHeavy() {

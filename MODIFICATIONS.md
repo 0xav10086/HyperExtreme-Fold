@@ -459,5 +459,23 @@ HyperOS 3 适配：
   - 其余 Alive 显示区域、桌面模糊、统一启停/清理保留。
 - 版本：`1.1.0` / versionCode `6`，Tag `6-1.1.0`。
 
+### 阶段 20：Alive 同卡锁屏+桌面无缝交接 1.1.1（2026-12-13）
+
+用户反馈：Alive 卡勾选「桌面与锁屏一致」，外屏锁屏+桌面都使用同一张卡时，
+解锁会先闪一下另一张壁纸，再显示 Alive 桌面。
+
+根因：
+- `FoldEffectRouter` 在锁屏↔桌面切换时总是 `stopAll` 再 `start`；
+- Alive 渲染器从 scope=0（锁屏）重启为 scope=1（桌面），重建 EGL/纹理/挂载期间
+  露出系统壁纸或静态图。
+
+修复：
+- 同一屏幕的锁屏槽和桌面槽使用**同一张 Alive 卡**（同 id/style/ver）时，
+  路由器以 `scope=2`（全局）一次挂锁屏+桌面两层；
+- 解锁/锁屏时若当前已是该全局链，只更新景深属性并复用，不再停止/重启渲染器；
+- 单槽 Alive 仍按锁屏/桌面 scope，不改变原有行为；
+- 版本 `1.1.1` / versionCode `7`，Tag `7-1.1.1`。
+
 未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、`MIT_License.md`、`ui/MaskTabs.kt` 的 `OpenSourceLicenses` 清单、`proguard-rules.pro`、`META-INF/xposed/*`。
+
 
