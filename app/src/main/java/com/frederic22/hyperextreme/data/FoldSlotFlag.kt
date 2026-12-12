@@ -59,19 +59,20 @@ internal object FoldSlotFlag {
      * - `FoldFlag` 各链的「存在任一槽位使用」标记（给 miwallpaper 侧豁免互斥）。
      */
     fun pushAll(ctx: Context, states: Map<FoldSlot, FoldSlotState>): Result<Unit> {
+        val normalized = FoldControl.normalizeAlivePairs(ctx, states)
         val specs = LinkedHashMap<FoldSlot, String>(FoldSlot.entries.size)
         for (slot in FoldSlot.entries) {
-            val state = states[slot] ?: FoldSlotState()
+            val state = normalized[slot] ?: FoldSlotState()
             val spec = buildSpec(ctx, slot, state)
                 ?: return Result.failure(
                     IllegalStateException("${slot.title}的效果配置不可用"),
                 )
             specs[slot] = spec
         }
-        val anyParallax = states.values.any { it.effect == FoldSlotEffect.PARALLAX }
-        val anyRaster = states.values.any { it.effect == FoldSlotEffect.RASTER }
-        val anySpatial = states.values.any { it.effect == FoldSlotEffect.SPATIAL }
-        val anyAlive = states.values.any { it.effect == FoldSlotEffect.ALIVE }
+        val anyParallax = normalized.values.any { it.effect == FoldSlotEffect.PARALLAX }
+        val anyRaster = normalized.values.any { it.effect == FoldSlotEffect.RASTER }
+        val anySpatial = normalized.values.any { it.effect == FoldSlotEffect.SPATIAL }
+        val anyAlive = normalized.values.any { it.effect == FoldSlotEffect.ALIVE }
 
         MaskPrefs(ctx).setParallaxBgActive(anyParallax)
 

@@ -102,7 +102,9 @@ internal fun FoldWallpaperDetail(state: MaskUiState) {
     var pendingApply by remember { mutableStateOf(false) }
 
     LaunchedEffect(reload) {
-        slots = withContext(Dispatchers.IO) { FoldControl.loadStates(ctx) }
+        slots = withContext(Dispatchers.IO) {
+            FoldControl.normalizeAlivePairs(ctx, FoldControl.loadStates(ctx))
+        }
         rasterGroups = withContext(Dispatchers.IO) {
             RasterStore.list(ctx, prefs.rasterGroupOrder).filter { !it.hasVideo }
         }
@@ -319,10 +321,15 @@ internal fun FoldWallpaperDetail(state: MaskUiState) {
 
         FoldSlot.entries.forEach { slot ->
             val current = slots[slot] ?: FoldSlotState()
+            val siblingState = slots[slot.sibling] ?: FoldSlotState()
+            val aliveLockedBySibling = slot.isHome &&
+                siblingState.effect == FoldSlotEffect.ALIVE
             FoldSlotCard(
                 slot = slot,
                 state = current,
                 enabled = !busy,
+                aliveLockedBySibling = aliveLockedBySibling,
+                siblingTitle = slot.sibling.title,
                 rasterGroups = rasterGroups,
                 spatialCandidates = spatialCandidates,
                 aliveCards = aliveCards,
@@ -439,6 +446,8 @@ private fun FoldSlotCard(
     slot: FoldSlot,
     state: FoldSlotState,
     enabled: Boolean,
+    aliveLockedBySibling: Boolean,
+    siblingTitle: String,
     rasterGroups: List<RasterGroup>,
     spatialCandidates: List<SpatialDepth.SpatialCandidate>,
     aliveCards: List<AliveItem>,
@@ -566,14 +575,18 @@ private fun FoldSlotCard(
                 ),
                 selectedIndex = effectIndex,
                 onSelect = onSelectEffect,
-                summary = when (state.effect) {
-                    FoldSlotEffect.NONE -> "使用功能页静态壁纸"
-                    FoldSlotEffect.PARALLAX -> "使用功能页视差背景；本槽静态图优先"
-                    FoldSlotEffect.SPATIAL -> "使用功能页空间缓存"
-                    FoldSlotEffect.RASTER -> "使用功能页光栅组"
-                    FoldSlotEffect.ALIVE -> "使用功能页 Alive 卡；锁屏槽用锁屏图/AOD，桌面槽用桌面图"
+                summary = if (aliveLockedBySibling) {
+                    "跟随 $siblingTitle 的 Alive 卡；要改效果请先到锁屏槽关闭 Alive"
+                } else {
+                    when (state.effect) {
+                        FoldSlotEffect.NONE -> "使用功能页静态壁纸"
+                        FoldSlotEffect.PARALLAX -> "使用功能页视差背景；本槽静态图优先"
+                        FoldSlotEffect.SPATIAL -> "使用功能页空间缓存"
+                        FoldSlotEffect.RASTER -> "使用功能页光栅组"
+                        FoldSlotEffect.ALIVE -> "使用功能页 Alive 卡；锁屏槽用锁屏图/AOD，桌面槽用桌面图"
+                    }
                 },
-                enabled = enabled,
+                enabled = enabled && !aliveLockedBySibling,
             )
             if (state.effect == FoldSlotEffect.SPATIAL) {
                 if (spatialCandidates.isEmpty()) {
@@ -616,9 +629,18 @@ private fun FoldSlotCard(
                         },
                         selectedIndex = aliveIndex,
                         onSelect = { index -> onSelectAliveId(aliveCards[index].id) },
-                        summary = if (aliveIndex < 0) "未选择" else null,
-                        enabled = enabled,
+                        summary = when {
+                            aliveLockedBySibling -> "跟随 $siblingTitle"
+                            aliveIndex < 0 -> "未选择"
+                            else -> null
+                        },
+                        enabled = enabled && !aliveLockedBySibling,
                     )
+                    if (aliveLockedBySibling) {
+                        EffectAssetDescription(
+                            text = "已锁定：跟随 $siblingTitle 的 Alive 卡；要换卡请到锁屏槽修改。",
+                        )
+                    }
                     aliveItem?.let {
                         val imagePart = if (slot.isHome) {
                             if (it.desktop != null && !it.followLock) {

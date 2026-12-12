@@ -476,6 +476,20 @@ HyperOS 3 适配：
 - 单槽 Alive 仍按锁屏/桌面 scope，不改变原有行为；
 - 版本 `1.1.1` / versionCode `7`，Tag `7-1.1.1`。
 
+### 阶段 21：Alive 锁屏+桌面成对 1.1.2（2026-12-13）
+
+用户反馈：外屏锁屏选 Alive 卡1、外屏桌面又选 Alive 卡2 时，解锁会依次出现
+卡1 → 模糊系统壁纸 → 卡2；期望锁屏选卡1后，外屏桌面被锁定为卡1。
+
+- Alive 改为**按屏幕成对**：同屏任一槽位启用 Alive，另一槽位也强制 Alive 且同一张卡；
+- 锁屏槽优先：两边都是 Alive 但卡不同时，以锁屏槽的卡为准；
+- 锁屏槽从 Alive 改成其它效果时，桌面槽的 Alive 一并解除；
+- 桌面槽在锁屏槽 Alive 时，效果下拉与 Alive 卡下拉锁定，显示“跟随锁屏”；
+- `FoldControl.normalizeAlivePairs()` 在加载/应用/pushAll 时归一，旧的不同卡配置会被修正；
+- 配合 1.1.1 的全局 scope 复用，同一对 Alive 解锁不再重启渲染器；
+- 版本 `1.1.2` / versionCode `8`，Tag `8-1.1.2`。
+
 未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、`MIT_License.md`、`ui/MaskTabs.kt` 的 `OpenSourceLicenses` 清单、`proguard-rules.pro`、`META-INF/xposed/*`。
+
 
 

@@ -64,6 +64,15 @@ enum class FoldSlot(
     /** 是否桌面槽位（`*_home`）。 */
     val isHome: Boolean get() = key.endsWith("_home")
 
+    /** 同一屏幕的另一个槽位（锁屏 ↔ 桌面）。 */
+    val sibling: FoldSlot
+        get() = when (this) {
+            INNER_LOCK -> INNER_HOME
+            INNER_HOME -> INNER_LOCK
+            OUTER_LOCK -> OUTER_HOME
+            OUTER_HOME -> OUTER_LOCK
+        }
+
     val systemFileName: String get() = "wallpaper4_$key.jpg"
 
     companion object {
@@ -164,10 +173,58 @@ object FoldControl {
         FoldSlot.entries.associateWith { loadState(ctx, it) }
 
     /**
+     * Alive 是「锁屏+桌面」的原子配置（2026-12-13, 0xav10086）：
+     * 同一屏幕只要任一槽位是 ALIVE，另一槽位也强制成 ALIVE 且使用同一张卡。
+     *
+     * 锁屏槽优先：两边都 Alive 但卡不同时，以锁屏槽的卡为准。
+     * 返回的 map 已写回 SharedPreferences，供界面和 pushAll 使用。
+     */
+    fun normalizeAlivePairs(
+        ctx: Context,
+        states: Map<FoldSlot, FoldSlotState>,
+    ): Map<FoldSlot, FoldSlotState> {
+        val out = LinkedHashMap<FoldSlot, FoldSlotState>(FoldSlot.entries.size)
+        for (s in FoldSlot.entries) out[s] = states[s] ?: FoldSlotState()
+        for (lock in listOf(FoldSlot.INNER_LOCK, FoldSlot.OUTER_LOCK)) {
+            val home = lock.sibling
+            val lockState = out[lock] ?: FoldSlotState()
+            val homeState = out[home] ?: FoldSlotState()
+            val aliveId = when {
+                lockState.effect == FoldSlotEffect.ALIVE &&
+                    !lockState.aliveId.isNullOrEmpty() -> lockState.aliveId
+                homeState.effect == FoldSlotEffect.ALIVE &&
+                    !homeState.aliveId.isNullOrEmpty() -> homeState.aliveId
+                else -> null
+            } ?: continue
+            val nextLock = lockState.copy(
+                effect = FoldSlotEffect.ALIVE,
+                aliveId = aliveId,
+                rasterGroupId = null,
+                spatialKey = null,
+            )
+            val nextHome = homeState.copy(
+                effect = FoldSlotEffect.ALIVE,
+                aliveId = aliveId,
+                rasterGroupId = null,
+                spatialKey = null,
+            )
+            if (nextLock != lockState) {
+                saveState(ctx, lock, nextLock)
+                out[lock] = nextLock
+            }
+            if (nextHome != homeState) {
+                saveState(ctx, home, nextHome)
+                out[home] = nextHome
+            }
+        }
+        return out
+    }
+
+    /**
      * 设置槽位内容类型（2026-12-09, 0xav10086；v1.1 四槽位通用）。
      *
-     * 同一时刻最多一个效果槽：把某个槽位设为 PARALLAX 时，其余槽位自动回落静态图。
-     * 只写槽位意图，真正生效要等 [apply]。
+     * Alive 按「锁屏+桌面」成对处理：选 Alive 时两槽同一张卡；锁屏槽 Alive 时桌面槽
+     * 的效果选择被锁定；锁屏槽改成别的效果时会解除桌面的 Alive。
      *
      * @return 写后的全部槽位状态（调用方直接替换本地 map，保证界面同步）。
      */
@@ -179,23 +236,62 @@ object FoldControl {
         spatialKey: String? = null,
         aliveId: String? = null,
     ): Map<FoldSlot, FoldSlotState> {
-        val out = LinkedHashMap<FoldSlot, FoldSlotState>(FoldSlot.entries.size)
-        for (s in FoldSlot.entries) {
-            val state = loadState(ctx, s)
-            if (s != slot) {
-                out[s] = state
-                continue
+        val original = FoldSlot.entries.associateWith { loadState(ctx, it) }
+        val next = LinkedHashMap(original)
+        val target = original[slot] ?: FoldSlotState()
+        val sibling = slot.sibling
+        val siblingState = original[sibling] ?: FoldSlotState()
+
+        // 桌面槽被锁屏槽 Alive 锁住：卡和效果都跟随锁屏槽，忽略桌面槽的独立选择。
+        if (slot.isHome && siblingState.effect == FoldSlotEffect.ALIVE) {
+            val aid = siblingState.aliveId.orEmpty()
+            if (target.effect != FoldSlotEffect.ALIVE || target.aliveId != aid) {
+                next[slot] = target.copy(
+                    effect = FoldSlotEffect.ALIVE,
+                    aliveId = aid.ifEmpty { null },
+                    rasterGroupId = null,
+                    spatialKey = null,
+                )
             }
-            val next = state.copy(
+        } else if (effect == FoldSlotEffect.ALIVE) {
+            val aid = aliveId ?: target.aliveId.orEmpty()
+            next[slot] = target.copy(
+                effect = FoldSlotEffect.ALIVE,
+                aliveId = aid.ifEmpty { null },
+                rasterGroupId = null,
+                spatialKey = null,
+            )
+            if (aid.isNotEmpty()) {
+                next[sibling] = siblingState.copy(
+                    effect = FoldSlotEffect.ALIVE,
+                    aliveId = aid,
+                    rasterGroupId = null,
+                    spatialKey = null,
+                )
+            }
+        } else {
+            next[slot] = target.copy(
                 effect = effect,
                 rasterGroupId = if (effect == FoldSlotEffect.RASTER) rasterGroupId else null,
                 spatialKey = if (effect == FoldSlotEffect.SPATIAL) spatialKey else null,
-                aliveId = if (effect == FoldSlotEffect.ALIVE) aliveId else null,
+                aliveId = null,
             )
-            if (next != state) saveState(ctx, s, next)
-            out[s] = next
+            // 锁屏槽离开 Alive：桌面槽的 Alive 一起解除，避免半对 Alive 在解锁时重启。
+            if (slot.isLock && siblingState.effect == FoldSlotEffect.ALIVE) {
+                next[sibling] = siblingState.copy(
+                    effect = FoldSlotEffect.NONE,
+                    aliveId = null,
+                    rasterGroupId = null,
+                    spatialKey = null,
+                )
+            }
         }
-        return out
+
+        for (s in FoldSlot.entries) {
+            val updated = next[s] ?: continue
+            if (updated != original[s]) saveState(ctx, s, updated)
+        }
+        return next
     }
 
     fun saveState(ctx: Context, slot: FoldSlot, state: FoldSlotState) {
@@ -383,21 +479,23 @@ object FoldControl {
      * 未设置的槽位不写文件，hook 会回退原生；成功后打开 [MaskPrefs.foldActive]。
      */
     fun apply(ctx: Context, states: Map<FoldSlot, FoldSlotState>): Result<String> {
-        val files = states.mapNotNull { (slot, state) ->
+        // Alive 成对：应用前先把锁屏/桌面归一成同一张卡，再写文件和规格。
+        val normalized = normalizeAlivePairs(ctx, states)
+        val files = normalized.mapNotNull { (slot, state) ->
             val path = state.renderedPath ?: return@mapNotNull null
             val file = File(path)
             if (file.isFile) slot to file else null
         }
         // 纯效果槽位（例如只给外屏锁屏配 Alive）可以没有静态图：
         // 系统 wallpaper4 文件缺失时 FoldWallpaper 会回退原生，效果层由路由启动。
-        val anyEffect = states.values.any { it.effect != FoldSlotEffect.NONE }
+        val anyEffect = normalized.values.any { it.effect != FoldSlotEffect.NONE }
         if (files.isEmpty() && !anyEffect) {
             return Result.failure(IllegalStateException("还没有可应用的壁纸或效果"))
         }
         // 四槽位独立效果（2026-12-10, 0xav10086）：每个槽位可各配一种效果；
         // 运行时由 SystemUI 的 FoldEffectRouter 只启动「当前可见槽位」的那一个。
         // 先逐个校验配置，避免应用后发现某槽位效果不可用。
-        for ((slot, state) in states) {
+        for ((slot, state) in normalized) {
             when (state.effect) {
                 FoldSlotEffect.NONE -> Unit
                 FoldSlotEffect.PARALLAX -> {
@@ -479,7 +577,7 @@ object FoldControl {
         WallpaperProc.noteKill()
         // 折叠模式不使用普通视差的解锁动画抑制属性，清掉避免 FoldWallpaper 误判冲突。
         ParallaxCoverFlag.push(false)
-        FoldSlotFlag.pushAll(ctx, states).onFailure {
+        FoldSlotFlag.pushAll(ctx, normalized).onFailure {
             return Result.failure(
                 IllegalStateException("效果规格写入失败：${it.message}"),
             )
