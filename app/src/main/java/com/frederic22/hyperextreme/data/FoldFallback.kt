@@ -17,10 +17,17 @@ package com.frederic22.hyperextreme.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.util.Size
+import com.frederic22.hyperextreme.hook.SpatialGlCore
+import com.frederic22.hyperextreme.spatial.SpatialCrop
 import com.frederic22.hyperextreme.spatial.SpatialDepth
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 internal object FoldFallback {
 
@@ -33,12 +40,25 @@ internal object FoldFallback {
     /**
      * 为一个效果槽位生成兜底封面（IO 线程）。已经有静态图的槽位不需要调用。
      *
+     * 构图 / 裁剪 / 模糊与对应渲染器 1:1 对齐（2026-12-14, 0xav10086）：
+     * - Alive：按 `lockCrop` / `desktopCrop` + `desktopBlur` 走 `AliveCrop` / `AliveDesktopBlur`；
+     * - 空间：按 `SpatialCrop` + `SpatialGlCore.geometry` 的中心可见范围裁切；
+     * - 光栅 / 折叠动态 / 视差：按目标屏比例 cover 裁切。
+     * 这样上划回桌面时 Launcher PassBlur 采样底层 `Wallpaper BBQ wrapper` 与效果层一致，不闪图。
+     *
      * 返回生成的文件；效果没有可用的源图时返回 null（保持系统原生壁纸）。
      */
     fun ensure(ctx: Context, slot: FoldSlot, state: FoldSlotState): File? {
+        val aliveItem = if (state.effect == FoldSlotEffect.ALIVE) {
+            aliveItem(ctx, state.aliveId.orEmpty())
+        } else {
+            null
+        }
         val source = when (state.effect) {
             FoldSlotEffect.NONE -> null
-            FoldSlotEffect.ALIVE -> aliveSource(ctx, slot, state.aliveId.orEmpty())
+            FoldSlotEffect.ALIVE -> aliveItem?.let {
+                if (slot.isHome) it.desktopSource ?: it.coverFile else it.coverFile
+            }
             FoldSlotEffect.FOLD_VIDEO -> foldFrameSource(ctx, state.dynamicId.orEmpty())
             FoldSlotEffect.SPATIAL -> spatialSource(ctx, state.spatialKey.orEmpty())
             FoldSlotEffect.RASTER -> rasterSource(ctx, state.rasterGroupId.orEmpty())
@@ -50,11 +70,11 @@ internal object FoldFallback {
         try {
             decoded = decodeScaled(source, slot)
             if (decoded == null) return null
-            rendered = FoldControl.renderBitmap(decoded, slot, FoldCrop.DEFAULT)
+            rendered = renderForEffect(ctx, decoded, slot, state, aliveItem)
             val out = file(ctx, slot)
             out.parentFile?.mkdirs()
             FileOutputStream(out).use { stream ->
-                if (!rendered.compress(Bitmap.CompressFormat.JPEG, 90, stream)) {
+                if (!rendered.compress(Bitmap.CompressFormat.JPEG, 92, stream)) {
                     throw IllegalStateException("兜底图写入失败：${out.name}")
                 }
             }
@@ -67,15 +87,70 @@ internal object FoldFallback {
         }
     }
 
-    private fun aliveSource(ctx: Context, slot: FoldSlot, id: String): File? {
-        if (id.isEmpty()) return null
-        val item = AliveStore.list(ctx, MaskPrefs(ctx).aliveGroupOrder)
-            .firstOrNull { it.id == id && it.usable } ?: return null
-        return if (slot.isHome) {
-            item.desktopSource ?: item.coverFile
-        } else {
-            item.coverFile
+    private fun renderForEffect(
+        ctx: Context,
+        decoded: Bitmap,
+        slot: FoldSlot,
+        state: FoldSlotState,
+        aliveItem: AliveItem?,
+    ): Bitmap = when (state.effect) {
+        FoldSlotEffect.ALIVE -> {
+            val crop = if (slot.isHome) {
+                aliveItem?.desktopCrop ?: SpatialCrop.DEFAULT
+            } else {
+                aliveItem?.lockCrop ?: SpatialCrop.DEFAULT
+            }
+            if (slot.isHome && aliveItem?.desktopBlur == true) {
+                val screen = Size(slot.targetWidth, slot.targetHeight)
+                val radius = AliveDesktopBlur.maxRadiusPx(ctx)
+                AliveDesktopBlur.render(decoded, crop, screen, slot.targetWidth, radius)
+            } else {
+                AliveCrop.render(decoded, crop, slot.targetWidth, slot.targetHeight)
+            }
         }
+        FoldSlotEffect.SPATIAL -> {
+            val key = state.spatialKey.orEmpty()
+            val crop = if (key.isNotEmpty()) SpatialCrop.read(ctx, key) else SpatialCrop.DEFAULT
+            renderSpatial(decoded, slot, crop)
+        }
+        else -> FoldControl.renderBitmap(decoded, slot, FoldCrop.DEFAULT)
+    }
+
+    /** 按 SpatialGlCore 球面几何中心视角（含 SPHERE_SAFE 与用户裁剪）输出与空间层一致的静态封面。 */
+    private fun renderSpatial(src: Bitmap, slot: FoldSlot, crop: SpatialCrop.Crop): Bitmap {
+        val w = slot.targetWidth
+        val h = slot.targetHeight
+        val geom = SpatialGlCore.geometry(w, h, src.width, src.height)
+        val clamped = SpatialCrop.clampWith(
+            crop,
+            geom.visibleHalfX,
+            geom.visibleHalfY,
+            geom.shiftMarginX,
+            geom.shiftMarginY,
+        )
+        val halfW = geom.visibleHalfX / clamped.zoom
+        val halfH = geom.visibleHalfY / clamped.zoom
+        val left = ((clamped.cx - halfW).coerceIn(0f, 1f) * src.width).roundToInt()
+        val top = ((clamped.cy - halfH).coerceIn(0f, 1f) * src.height).roundToInt()
+        val right = ((clamped.cx + halfW).coerceIn(0f, 1f) * src.width).roundToInt()
+        val bottom = ((clamped.cy + halfH).coerceIn(0f, 1f) * src.height).roundToInt()
+        if (right - left < 2 || bottom - top < 2) {
+            return FoldControl.renderBitmap(src, slot, FoldCrop.DEFAULT)
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        Canvas(out).drawBitmap(
+            src,
+            Rect(left, top, right, bottom),
+            Rect(0, 0, w, h),
+            Paint(Paint.FILTER_BITMAP_FLAG),
+        )
+        return out
+    }
+
+    private fun aliveItem(ctx: Context, id: String): AliveItem? {
+        if (id.isEmpty()) return null
+        return AliveStore.list(ctx, MaskPrefs(ctx).aliveGroupOrder)
+            .firstOrNull { it.id == id && it.usable }
     }
 
     private fun foldFrameSource(ctx: Context, id: String): File? {

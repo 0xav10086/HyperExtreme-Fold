@@ -73,103 +73,113 @@ class App : Application() {
         if (procName != null && procName != packageName) return
         runCatching {
             val prefs = MaskPrefs(this)
-            // 桌面层级最终状态的系统属性同步（属性用 debug. 前缀、不持久化，重启后靠这里补回）。
-            // **必须传 cover && active**：miwallpaper 侧的 ParallaxDesktopGuard 只读这个属性，
-            // 它要的是「桌面层级最终是否生效」，不是单独的覆盖选项。
-            ParallaxCoverFlag.push(prefs.parallaxCoverDesktop && prefs.parallaxBgActive)
-            // 锁屏遮罩替换的生效屏幕（2026-12-10, 0xav10086）：属性不持久化，启动补推。
-            MaskScopeFlag.push(prefs.maskScope)
-            // 「空间壁纸」开关的系统属性同步（同上：debug.* 属性不持久化，重启后靠这里补回）。
-            // SystemUI 侧读 prefs 不可靠（陈旧快照 + openRemoteFile 读不到），只认这两个属性。
-            // 「显示区域」也要一起补推：渲染器在 SystemUI 进程读不到模块的 crop.json，
-            // 只认这条属性；`debug.*` 不持久化，重启后不补就是默认（= 不裁剪）。
-            val spatialKey = prefs.spatialKey.takeIf { it.isNotEmpty() }
-            SpatialFlag.push(
-                prefs.spatialActive,
-                spatialKey,
-                prefs.spatialScope,
-                prefs.spatialLockDepth,
-                spatialKey?.let {
-                    com.frederic22.hyperextreme.spatial.SpatialCrop.encodeProp(
-                        com.frederic22.hyperextreme.spatial.SpatialCrop.read(this, it),
-                    )
-                }.orEmpty(),
-            )
-            // 「光栅壁纸」同理：属性不持久化，重启后靠这里补回。
-            //
-            // ⚠️ **服务模式必须推 false**（2026-11-04）：那条链由系统壁纸页驱动，
-            // 属性一亮 hook 链也会去挂 leash ⇒ 同一张图被画两遍（错位 + 掉帧）。
-            // `rasterActiveId` 在服务模式下只是 UI 指针，不能当作"要渲染"的判据。
-            val rasterLsposed = prefs.rasterMountMode == MaskPrefs.RASTER_MOUNT_LSPOSED
-            val rasterId = prefs.rasterActiveId
-            // 「左右镜像展示」是**组级**属性（meta.json）⇒ 补推时必须回读当前这一组，
-            // 不能用某个全局默认值，否则重启后归位点从「中点」跳回「第一张」。
-            val rasterMirror = rasterId.takeIf { it.isNotEmpty() }
-                ?.let { id ->
-                    com.frederic22.hyperextreme.data.RasterStore
-                        .load(File(com.frederic22.hyperextreme.data.RasterStore.root(this), id))
-                        ?.mirror
-                } ?: true
-            RasterFlag.push(
-                rasterLsposed && rasterId.isNotEmpty(),
-                rasterId.takeIf { it.isNotEmpty() },
-                prefs.rasterScope,
-                prefs.rasterLockDepth,
-                prefs.rasterMaxAngle,
-                prefs.rasterTransition,
-                prefs.rasterSettle,
-                rasterMirror,
-            )
-            // 「LOGO 调整」（2026-12-02）：两个开关 + 五个 dimen 一起补推。
-            // settings / updater 进程里的 hook 只认属性（读不到模块私有 prefs），
-            // `debug.*` 不持久化 ⇒ 每次启动都要补回，否则重开机后换过的 logo 会打回原版。
-            LogoFlag.push(prefs.logoSettingsOn, prefs.logoUpdaterOn, prefs.logoDimen)
-            // 「折叠屏四壁纸」（2026-12-08, 0xav10086）：属性不持久化，重启后靠这里补回；
-            // hook 侧只认 debug.hyperextreme.fold_active（remote prefs 是陈旧快照）。
-            FoldFlag.push(prefs.foldActive)
-            // 四槽位独立效果（2026-12-10, 0xav10086）：属性不持久化；
-            // 启动时从槽位状态重建四个规格，SystemUI 侧路由按当前可见槽位启动对应效果。
-            if (prefs.foldActive) {
-                val foldStates = FoldControl.loadStates(this)
-                Thread {
-                    runCatching { FoldSlotFlag.pushAll(this, foldStates) }
-                }.apply { isDaemon = true }.start()
+            // 折叠四壁纸启用时，空间/光栅/Alive 的运行态属性由 SystemUI 的 FoldEffectRouter 管理；
+            // App 冷启动绝不能去推独立链的 `*_active=0` + `*_stop`，否则每次打开 App 都会把
+            // 正在运行的折叠效果杀掉（2026-12-14 真机定位）。
+            val foldActive = prefs.foldActive
+            if (foldActive) {
+                ParallaxCoverFlag.push(false)
+                MaskScopeFlag.push(prefs.maskScope)
+                LogoFlag.push(prefs.logoSettingsOn, prefs.logoUpdaterOn, prefs.logoDimen)
+                AodEffectFlag.push(prefs.aodEffectOn)
+                AliveFlag.pushDeskAod(prefs.aliveDeskAodOn)
+                // 仅在系统属性丢失时（例如刚重启设备）补推折叠开关与四槽位规格，
+                // 已经生效时不动属性，避免无谓触发路由重载。
+                val propFold = readSysProp(FoldFlag.PROP_ACTIVE)
+                val propMulti = readSysProp(FoldFlag.PROP_MULTI)
+                if (propFold != "1" || propMulti != "1") {
+                    val foldStates = FoldControl.loadStates(this)
+                    Thread {
+                        runCatching {
+                            com.frederic22.hyperextreme.data.RootShell.run(
+                                "setprop ${FoldFlag.PROP_ACTIVE} 1",
+                            )
+                            FoldSlotFlag.pushAll(this, foldStates)
+                        }
+                    }.apply { isDaemon = true }.start()
+                }
+            } else {
+                // 桌面层级最终状态的系统属性同步（属性用 debug. 前缀、不持久化，重启后靠这里补回）。
+                // **必须传 cover && active**：miwallpaper 侧的 ParallaxDesktopGuard 只读这个属性，
+                // 它要的是「桌面层级最终是否生效」，不是单独的覆盖选项。
+                ParallaxCoverFlag.push(prefs.parallaxCoverDesktop && prefs.parallaxBgActive)
+                // 锁屏遮罩替换的生效屏幕（2026-12-10, 0xav10086）：属性不持久化，启动补推。
+                MaskScopeFlag.push(prefs.maskScope)
+                // 「空间壁纸」开关的系统属性同步（同上：debug.* 属性不持久化，重启后靠这里补回）。
+                // SystemUI 侧读 prefs 不可靠（陈旧快照 + openRemoteFile 读不到），只认这两个属性。
+                // 「显示区域」也要一起补推：渲染器在 SystemUI 进程读不到模块的 crop.json，
+                // 只认这条属性；`debug.*` 不持久化，重启后不补就是默认（= 不裁剪）。
+                val spatialKey = prefs.spatialKey.takeIf { it.isNotEmpty() }
+                SpatialFlag.push(
+                    prefs.spatialActive,
+                    spatialKey,
+                    prefs.spatialScope,
+                    prefs.spatialLockDepth,
+                    spatialKey?.let {
+                        com.frederic22.hyperextreme.spatial.SpatialCrop.encodeProp(
+                            com.frederic22.hyperextreme.spatial.SpatialCrop.read(this, it),
+                        )
+                    }.orEmpty(),
+                )
+                // 「光栅壁纸」同理：属性不持久化，重启后靠这里补回。
+                //
+                // ⚠️ **服务模式必须推 false**（2026-11-04）：那条链由系统壁纸页驱动，
+                // 属性一亮 hook 链也会去挂 leash ⇒ 同一张图被画两遍（错位 + 掉帧）。
+                // `rasterActiveId` 在服务模式下只是 UI 指针，不能当作"要渲染"的判据。
+                val rasterLsposed = prefs.rasterMountMode == MaskPrefs.RASTER_MOUNT_LSPOSED
+                val rasterId = prefs.rasterActiveId
+                // 「左右镜像展示」是**组级**属性（meta.json）⇒ 补推时必须回读当前这一组，
+                // 不能用某个全局默认值，否则重启后归位点从「中点」跳回「第一张」。
+                val rasterMirror = rasterId.takeIf { it.isNotEmpty() }
+                    ?.let { id ->
+                        com.frederic22.hyperextreme.data.RasterStore
+                            .load(File(com.frederic22.hyperextreme.data.RasterStore.root(this), id))
+                            ?.mirror
+                    } ?: true
+                RasterFlag.push(
+                    rasterLsposed && rasterId.isNotEmpty(),
+                    rasterId.takeIf { it.isNotEmpty() },
+                    prefs.rasterScope,
+                    prefs.rasterLockDepth,
+                    prefs.rasterMaxAngle,
+                    prefs.rasterTransition,
+                    prefs.rasterSettle,
+                    rasterMirror,
+                )
+                // 「LOGO 调整」（2026-12-02）：两个开关 + 五个 dimen 一起补推。
+                // settings / updater 进程里的 hook 只认属性（读不到模块私有 prefs），
+                // `debug.*` 不持久化 ⇒ 每次启动都要补回，否则重开机后换过的 logo 会打回原版。
+                LogoFlag.push(prefs.logoSettingsOn, prefs.logoUpdaterOn, prefs.logoDimen)
+                // 「折叠屏四壁纸」关闭态同步
+                FoldFlag.push(false)
+                // 「AOD 壁纸模糊」（2026-12-06）：同样是 `debug.*` 属性、不持久化，
+                // 重启后靠这里补回，否则 SystemUI 侧的 hook 读不到值 ⇒ AOD 不会模糊。
+                AodEffectFlag.push(prefs.aodEffectOn)
+                // 开关开着但图可能失效（重装/换图）——启动时再推一次给 miwallpaper。
+                if (prefs.parallaxCoverDesktop) {
+                    Thread { runCatching { ParallaxFeed.push(this) } }.apply { isDaemon = true }.start()
+                }
+                // 「Alive 壁纸」同理：属性不持久化，重启后靠这里补回。
+                if (prefs.aliveActiveId.isNotEmpty() && !AodState.enabled(this)) {
+                    runCatching { AliveControl.disable(this, null) }
+                }
+                val aliveId = prefs.aliveActiveId
+                val aliveItem = aliveId.takeIf { it.isNotEmpty() }
+                    ?.let { com.frederic22.hyperextreme.data.AliveStore.load(File(filesDir, "alive/$it")) }
+                AliveFlag.push(
+                    aliveId.isNotEmpty(),
+                    aliveId.takeIf { it.isNotEmpty() },
+                    MaskPrefs.SPATIAL_SCOPE_GLOBAL,
+                    // 开关关掉时即使有主体也不保留景深层（与页面「应用」同一判据）
+                    depth = prefs.aliveLockDepth &&
+                        (aliveItem?.lockSubject != null || aliveItem?.lockMask != null),
+                    style = aliveItem?.style ?: com.frederic22.hyperextreme.data.AliveStore.STYLE_QIHANG,
+                    ver = aliveItem?.imageVer.orEmpty(),
+                )
+                // 「非全屏 AOD 连续过渡」（2026-12-07）：同样是 debug.* 属性、不持久化，
+                // 重启后靠这里补回；SystemUI 侧 AliveDesktopAod 读它决定要不要覆写系统灭屏路径。
+                AliveFlag.pushDeskAod(prefs.aliveDeskAodOn)
             }
-            // 「AOD 壁纸模糊」（2026-12-06）：同样是 `debug.*` 属性、不持久化，
-            // 重启后靠这里补回，否则 SystemUI 侧的 hook 读不到值 ⇒ AOD 不会模糊。
-            AodEffectFlag.push(prefs.aodEffectOn)
-            // 开关开着但图可能失效（重装/换图）——启动时再推一次给 miwallpaper。
-            if (prefs.parallaxCoverDesktop) {
-                Thread { runCatching { ParallaxFeed.push(this) } }.apply { isDaemon = true }.start()
-            }
-            // 「Alive 壁纸」同理：属性不持久化，重启后靠这里补回。
-            // Alive 只有 LSPosed 一条链（AOD 动画必须挂在 SystemUI 的 leash 上），
-            // 所以判据就是 activeId 非空。
-            // `depth` 也要一起补 —— SystemUI 靠它决定 `keyguard_foreground_layer`
-            // 是「保留并换系统主体」还是「整层压掉」（2026-11-08）。
-            // **AOD 总开关关着 ⇒ Alive 壁纸必须自动关闭**（2026-11-10 用户要求）。
-            // 放在补推之前：先清 prefs，下面 `AliveFlag.push` 拿到的就是关闭态，
-            // SystemUI 那边不会再被拉起来。
-            // 静默（toast = null）：冷启动时不该弹提示，用户点进页面就能看到「未启用」。
-            if (prefs.aliveActiveId.isNotEmpty() && !AodState.enabled(this)) {
-                runCatching { AliveControl.disable(this, null) }
-            }
-            val aliveId = prefs.aliveActiveId
-            val aliveItem = aliveId.takeIf { it.isNotEmpty() }
-                ?.let { com.frederic22.hyperextreme.data.AliveStore.load(File(filesDir, "alive/$it")) }
-            AliveFlag.push(
-                aliveId.isNotEmpty(),
-                aliveId.takeIf { it.isNotEmpty() },
-                MaskPrefs.SPATIAL_SCOPE_GLOBAL,
-                // 开关关掉时即使有主体也不保留景深层（与页面「应用」同一判据）
-                depth = prefs.aliveLockDepth &&
-                    (aliveItem?.lockSubject != null || aliveItem?.lockMask != null),
-                style = aliveItem?.style ?: com.frederic22.hyperextreme.data.AliveStore.STYLE_QIHANG,
-                ver = aliveItem?.imageVer.orEmpty(),
-            )
-            // 「非全屏 AOD 连续过渡」（2026-12-07）：同样是 debug.* 属性、不持久化，
-            // 重启后靠这里补回；SystemUI 侧 AliveDesktopAod 读它决定要不要覆写系统灭屏路径。
-            AliveFlag.pushDeskAod(prefs.aliveDeskAodOn)
             // AOD 在「运行中被关掉」：App 进程活着时这里能立刻响应；
             // 进程不在时由 SystemUI 侧的 ALIVE 轮询兜底（先停渲染，下次进 App 由上面的自检收敛）。
             aodObserver = AodState.observe(this) { on ->
@@ -209,6 +219,13 @@ class App : Application() {
      * 只在「挂载模式 = 服务」时才去查系统（多一次 binder，没必要给 LSPosed 用户加）。
      * 判据与 `SpatialWallpaperPage.locked` 保持一致：**生效中就保留候选**。
      */
+    private fun readSysProp(key: String): String = runCatching {
+        val cls = Class.forName("android.os.SystemProperties")
+        (cls.getMethod("get", String::class.java, String::class.java).invoke(null, key, "") as? String)
+            ?.trim()
+            .orEmpty()
+    }.getOrDefault("")
+
     private fun spatialRunning(prefs: MaskPrefs): Boolean =
         prefs.spatialActive ||
             (prefs.spatialMountMode == MaskPrefs.SPATIAL_MOUNT_SERVICE &&

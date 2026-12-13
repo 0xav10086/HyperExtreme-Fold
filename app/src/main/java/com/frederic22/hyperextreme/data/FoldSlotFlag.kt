@@ -84,16 +84,18 @@ internal object FoldSlotFlag {
 
         MaskPrefs(ctx).setParallaxBgActive(anyParallax)
 
+        val gen = android.os.SystemClock.elapsedRealtimeNanos().toString()
         val script = buildString {
             appendLine("set -e")
             specs.forEach { (slot, spec) ->
                 appendLine("setprop ${specProp(slot)} ${quote(spec)}")
             }
-            appendLine("setprop ${FoldFlag.PROP_MULTI} 1")
             appendLine("setprop ${FoldFlag.PROP_PARALLAX} ${if (anyParallax) 1 else 0}")
             appendLine("setprop ${FoldFlag.PROP_RASTER} ${if (anyRaster) 1 else 0}")
             appendLine("setprop ${FoldFlag.PROP_SPATIAL} ${if (anySpatial) 1 else 0}")
             appendLine("setprop ${FoldFlag.PROP_ALIVE} ${if (anyAlive) 1 else 0}")
+            appendLine("setprop ${FoldFlag.PROP_GEN} ${quote(gen)}")
+            appendLine("setprop ${FoldFlag.PROP_MULTI} 1")
             appendLine("echo FOLD_SPEC_OK")
         }
         val result = RootShell.run(script, timeoutSeconds = 60)

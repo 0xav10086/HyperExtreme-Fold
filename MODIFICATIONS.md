@@ -541,6 +541,57 @@ HyperOS 3 适配：
 - 折叠页与应用卡增加「显示层接管 + 不改写系统壁纸文件」说明；
 - 版本 `1.1.3.3` / versionCode `12`，Tag `12-1.1.3.3`。
 
+### 阶段 26：修复「应用壁纸与效果后锁屏/效果不生效或回退系统壁纸」（2026-12-14）
+
+真机日志与 SurfaceFlinger 实测定位到多处叠加竞态：
+1. `FoldControl.apply()` 重启 `com.miui.miwallpaper` 后未等待桌面/锁屏两条壁纸 leash 建好即推 `fold_multi=1`；
+   `miwallpaper` 重启时桌面（`ImageWallpaper`）比锁屏（`MiuiKeyguardPictorialWallpaper`）早 ~300ms 就绪，
+   导致 `AliveRenderer` / `RasterRenderer` / `SpatialRenderer` / `DynamicRenderer` 在半就绪态永久丢弃锁屏或桌面挂载点
+   （实测 `ALIVE mounts=0/1`，锁屏与 AOD 完全缺失 Alive 层）。
+2. `App.onCreate()` 在折叠四壁纸开启时仍并行推送独立链的 `SpatialFlag/RasterFlag/AliveFlag(false)` + `*_stop`，
+   导致冷启动打开 HEF App 就会误杀正在运行的折叠效果。
+3. `WallpaperProcWatch` 在折叠四壁纸模式下把 `FoldControl.apply()` 的壁纸进程重启误判为独立链失效，触发 `METHOD_WALLPAPER_RESTART`。
+4. `FoldControl.apply()` 中 `ParallaxCoverFlag.push(false)` 异步在 `force-stop` 之后执行，且旧静态文件会覆盖效果槽位的封面兜底。
+5. `FoldEffectRouter` 缺少应用代次与 `wp_pid` 重启恢复机制，且复用全局链时未校验挂载点完整性；`DynamicRenderer` 缺少挂载重试并使用了滞后的 `ctx.resources.displayMetrics`。
+
+修复文件：
+- `hook/WallpaperLeash.kt`（新增）：统一探测双壁纸状态（`FLAG_LOCK`）与双 leash 签名（`L=...|D=...`）。
+- `hook/AliveRenderer.kt`、`hook/RasterRenderer.kt`、`hook/SpatialRenderer.kt`、`hook/DynamicRenderer.kt`：锁屏/双壁纸桌面 leash 未就绪时重试不丢层；补齐 `SpatialRenderer`/`DynamicRenderer` 挂载重试；`DynamicRenderer` 改用 `HookRuntime.displayMetrics()`；`AliveRenderer`/`DynamicRenderer` 补齐挂载完整性校验与双 leash 自愈。
+- `data/FoldFlag.kt`、`data/FoldSlotFlag.kt`、`data/FoldControl.kt`：新增 `debug.hyperextreme.fold_gen` 应用代次；`parallax_cover=0` 同步前置到 `force-stop` 之前；等待新 `wp_pid` 出现并沉降 1s 再推 `fold_multi=1`；效果槽位优先生成效果封面作为兜底。
+- `hook/FoldEffectRouter.kt`：监听 `fold_gen` 与 `wp_pid` 变化自动重挂、周期健康巡检、复用前校验 `isHealthy()`、唤醒轮询线程。
+- `hook/WallpaperProcWatch.kt`：折叠四壁纸多槽位模式下不触发独立链自动关闭。
+- `App.kt`：折叠四壁纸启用时不再向独立链推送 `*_active=0` 与 `*_stop`，仅在重启丢失属性时补推折叠配置。
+- `hook/FoldWallpaper.kt`：按内外屏分别记录命中日志。
+
+### 阶段 27：消除折叠屏上划回桌面时闪现系统模糊/景深壁纸（2026-12-14）
+
+SurfaceFlinger 与 `com.miui.miwallpaper` 反编译定位到根因：
+- 上划回桌面动画期间，HyperOS 桌面 `launcher_blur_view`（`PassBlur`）只采样底层 `Wallpaper BBQ wrapper`（`layers:1`），不采样同级 GL 叠加层（`he-alive-desk` / `he-spatial-desk` / `he-raster-desk` / `he-dyn-desk`）；
+- 当系统自身桌面壁纸开启模糊/景深等特效（如 `wallpaper_effect_type_1=3` 对应 `BlurGlassAnimatorProgram` 76px 高斯模糊）或深色调暗时，`miwallpaper` 会把这些系统特效套在 HEF 提供的 `wallpaper4_*_home.jpg` 之上，导致动画结束露回 HEF 清晰效果层时明显跳变；
+- 此外 `FoldFallback` 生成效果兜底封面时未按 Alive 的 `desktopCrop`/`desktopBlur` 或 Spatial 的 `SpatialCrop` 1:1 对齐取景。
+
+改动文件：
+- `data/FoldFallback.kt`：Alive 槽位改用 `AliveCrop.render` / `AliveDesktopBlur.render` 对齐 `lockCrop`/`desktopCrop` 与 `desktopBlur`；Spatial 槽位按 `SpatialGlCore.geometry` + `SpatialCrop` 中心可见范围裁切，使底层兜底图与效果层构图/模糊 1:1 一致（不修改任何系统原生壁纸文件，恢复原生保持无损）。
+- `hook/FoldWallpaper.kt`：新增 `DesktopAnimImageWallpaperRenderer` / `KeyguardAnimImageWallpaperRenderer` 的 `getAnimatorProgram(Context)` hook 与 `AnimImageWallpaperRenderer.updateMaskLayerStatus(boolean, boolean)` hook；仅当 HEF 折叠四壁纸开启、无链冲突且对应 `wallpaper4_*.jpg` 存在时，改用纯净 `AnimatorProgram(AnimImageGLProgram)` 并抑制系统壁纸模糊/特效与压暗，其余情况一律 `chain.proceed()` 保持原生。
+- `hook/WallpaperZoomOff.kt`：`anyChainActive()` 纳入 `FoldFlag.PROP_ACTIVE`，覆盖折叠动态壁纸及折叠屏全部槽位的 zoom-out 抑制。
+- `hook/HookEntry.kt`：更新 `BUILD_TAG`。
+
+### 阶段 28：修复内屏横屏旋转时壁纸偏移/露出双层壁纸（2026-12-14）
+
+SurfaceFlinger 与 `MiuiKeyguardPictorialWallpaper` 实机排查定位到根因：
+- 折叠内屏（`1916×2160`）上，HyperOS 的锁屏/桌面壁纸窗口会随屏幕旋转在 `1916×2160`（竖屏）与 `2160×1916`（横屏）之间动态切换；
+- `RasterRenderer`（以及 `SpatialRenderer` / `DynamicRenderer` / `AliveRenderer`）仅在启动时按当时的屏幕尺寸创建 `SurfaceControl` buffer 且从不随旋转更新，导致横屏↔竖屏切换后 `he-raster-lock` 的 buffer 宽高与系统壁纸 leash 相反（实测 `geomBufferSize=2160×1916` 叠在 `1916×2160` leash 上，HWC `sourceCrop` 偏移 244px 且 `displayFrame=1916×1916` 在边缘露出 244px 底层系统壁纸，表现为壁纸平移 + 屏幕出现一张多的壁纸）；
+- 顺带修正外屏横屏应用时 `widthPixels=2520 >= 1500` 被误判为内屏的边界问题（改为按短边 `min(w, h)` 判内外屏）。
+
+改动文件：
+- `hook/HookRuntime.kt`：`isInnerDisplay()` 改按短边 `min(w, h) >= 1500` 判断；新增 `wallpaperScreenSize()`（内屏跟随横/竖屏实际宽高，外屏/直板机固定竖屏短×长，兼容小屏横屏不旋转壁纸窗口的规则）。
+- `hook/FoldWallpaper.kt`：内外屏判定改用 `min(w, h) < 1500`，避免外屏横屏时误加载内屏图。
+- `hook/RasterRenderer.kt`：启动尺寸改用 `HookRuntime.wallpaperScreenSize()`；新增 `DisplayManager.DisplayListener` 监听主屏尺寸/旋转变化，在 GL 线程原子重建新尺寸 `SurfaceControl` + 重裁纹理（先画首帧再同事务切换并回收旧层，零闪烁、保留当前 `pan` 角度，支持图片与视频光栅）。
+- `hook/RasterOverlay.kt`：`SubjectView.onSizeChanged` 在宽高变化时清空旧比例主体位图缓存并按新尺寸重载。
+- `hook/AliveRenderer.kt`、`hook/SpatialRenderer.kt`、`hook/DynamicRenderer.kt`、`hook/FoldEffectRouter.kt`：统一改用 `HookRuntime.wallpaperScreenSize()`；`FoldEffectRouter` 追踪画布尺寸变化，光栅通知原地重建，其余效果链按新尺寸重挂。
+- `hook/HookEntry.kt`：更新 `BUILD_TAG`。
+- 版本 `1.1.3.4` / versionCode `13`，Tag `13-1.1.3.4`（包含阶段 26、27、28 全部修复）。
+
 未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、`MIT_License.md`、`ui/MaskTabs.kt` 的 `OpenSourceLicenses` 清单、`proguard-rules.pro`、`META-INF/xposed/*`。
 
 

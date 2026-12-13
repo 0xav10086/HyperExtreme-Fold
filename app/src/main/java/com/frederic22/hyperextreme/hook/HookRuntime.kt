@@ -257,8 +257,35 @@ internal object HookRuntime {
         return android.content.res.Resources.getSystem().displayMetrics
     }
 
-    /** 当前默认显示是否内屏（宽度 >= 1500；MIX Fold 3 外屏 1080 / 内屏 1916）。 */
-    fun isInnerDisplay(): Boolean = displayMetrics().widthPixels >= 1500
+    /**
+     * 当前默认显示是否内屏（短边 >= 1500；MIX Fold 3 外屏短边 1080 / 内屏短边 1916）。
+     *
+     * 用短边而非 widthPixels（2026-12-14, 0xav10086）：外屏横屏应用时 widthPixels=2520，
+     * 不能误判成内屏。
+     */
+    fun isInnerDisplay(): Boolean {
+        val dm = displayMetrics()
+        return minOf(dm.widthPixels, dm.heightPixels) >= 1500
+    }
+
+    /**
+     * 壁纸层应使用的画布尺寸（2026-12-14, 0xav10086）：
+     * - 折叠内屏（短边 >= 1500）：HyperOS 的壁纸窗口会随屏幕旋转在 1916×2160 ↔ 2160×1916 之间切换，
+     *   画布必须跟随当前旋转后的真实宽高，否则竖/横切换后画布宽高颠倒、出现 244px 偏移并露出底层壁纸；
+     * - 外屏 / 直板机（短边 < 1500）：系统壁纸窗口始终保持竖屏（UniversalWallpaper 忽略小屏旋转），
+     *   固定取 (短边, 长边) 避免 SystemUI 在横屏态重建时 buffer 错位。
+     */
+    fun wallpaperScreenSize(): android.util.Size {
+        val dm = displayMetrics()
+        val w = dm.widthPixels
+        val h = dm.heightPixels
+        if (w <= 0 || h <= 0) return android.util.Size(w, h)
+        return if (minOf(w, h) >= 1500) {
+            android.util.Size(w, h)
+        } else {
+            android.util.Size(minOf(w, h), maxOf(w, h))
+        }
+    }
 
     /**
      * 锁屏遮罩替换的生效屏幕是否包含当前屏幕（2026-12-10, 0xav10086）。

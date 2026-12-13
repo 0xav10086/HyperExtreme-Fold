@@ -173,6 +173,8 @@ internal object AliveRenderer {
 
     private val wallpaperLayers = WallpaperLayerCleanup("ALIVE")
     private val mounts = ArrayList<Mount>(2)
+    @Volatile private var hasLockMountLive = false
+    @Volatile private var hasDeskMountLive = false
     private var display: EGLDisplay? = null
     private var context: EGLContext? = null
     private var eglConfig: EGLConfig? = null
@@ -458,6 +460,16 @@ internal object AliveRenderer {
 
     fun isRunning(): Boolean = runningKey != null && wallpaperLayers.acceptingLayers
 
+    /** 渲染器是否在跑且所有期望挂载点都已就位（供折叠路由判定能否复用，2026-12-14）。 */
+    internal fun isHealthy(expectedScope: Int): Boolean {
+        if (!isRunning() || runningScope != expectedScope) return false
+        val needLock = expectedScope != MaskPrefs.SPATIAL_SCOPE_DESKTOP
+        val needDesk = expectedScope != MaskPrefs.SPATIAL_SCOPE_LOCK && !sharedLeash
+        if (needLock && !hasLockMountLive) return false
+        if (needDesk && !hasDeskMountLive) return false
+        return true
+    }
+
     /** 和 enterAodInternal 使用相同的桌面起点，包含 AOD 正在展开回桌面的阶段。 */
     internal fun isDesktopAodOrigin(): Boolean = deskShown || mode == 2
 
@@ -503,9 +515,8 @@ internal object AliveRenderer {
         appCtx = ctx.applicationContext ?: ctx
         // Choreographer 绑定**当前线程**的 Looper —— 这里已经在 GL 线程上（start 是 post 进来的）
         choreographer = runCatching { Choreographer.getInstance() }.getOrNull()
-        // **优先用 Display.Mode 的物理分辨率**（2026-12-07，移植自 CikeSeven fork `1f90ffd`）：
-        // SystemUI 重启时 `displayMetrics` 可能残留横屏值，按它建 buffer 会导致 Alive 画面错位。
-        val screenSize = AliveCrop.screenSize(ctx)
+        // 外屏固定竖屏物理尺寸，内屏跟随竖/横屏旋转后的真实壁纸窗口尺寸（2026-12-14, 0xav10086）。
+        val screenSize = HookRuntime.wallpaperScreenSize()
         screenW = screenSize.width
         screenH = screenSize.height
         goingToSleepAt = 0L
@@ -750,7 +761,11 @@ internal object AliveRenderer {
 
     // ───────────────────────────── 挂载（与光栅逐条同构）─────────────────────────────
 
-    private fun attachToLeash(scope: Int) {
+    private fun attachToLeash(
+        scope: Int,
+        allowSharedFallback: Boolean = false,
+        finalAttempt: Boolean = false,
+    ) {
         val wmgClass = Class.forName("android.view.WindowManagerGlobal", false, javaClass.classLoader)
         val inst = wmgClass.getMethod("getInstance").invoke(null)
         val gw = wmgClass.getMethod(
@@ -780,7 +795,33 @@ internal object AliveRenderer {
         leashes[true] = leashOf(true)
         leashes[false] = leashOf(false)
         val hasLockMount = mounts.any { it.locked }
-        val shared = leashes[false] == null && mounts.any { !it.locked } && leashes[true] != null
+        val hasDeskMount = mounts.any { !it.locked }
+        val separateLock = WallpaperLeash.hasSeparateLockWallpaper(appCtx)
+
+        // 2026-12-14 修复「应用后锁屏/AOD 丢失」：
+        // `force-stop com.miui.miwallpaper` 重启期间，桌面 ImageWallpaper 比锁屏
+        // MiuiKeyguardPictorialWallpaper 早 ~300ms 建好 leash。旧逻辑在 leashes[true]==null
+        // 时直接把锁屏 mount 销毁丢弃并宣告重试成功，导致锁屏永远空挂（mounts=0/1）。
+        // 锁屏 leash 在单/双壁纸模式下最终必定存在：拿不到时必须继续重试，绝不提前丢弃。
+        if (hasLockMount && leashes[true] == null && !finalAttempt) {
+            throw IllegalStateException(
+                "锁屏壁纸 leash 尚未就绪（桌面 leash=${leashes[false] != null}，等待重试）",
+            )
+        }
+        // 同理：双壁纸模式下桌面 leash 还没建好时，不能误判为共用 leash 并把桌面 mount 丢弃。
+        if (hasDeskMount && leashes[false] == null) {
+            if (leashes[true] == null) {
+                throw IllegalStateException("锁屏与桌面壁纸 leash 均未就绪")
+            }
+            if (separateLock == true && !finalAttempt) {
+                throw IllegalStateException("桌面壁纸 leash 尚未就绪（双壁纸模式，等待重试）")
+            }
+            if (separateLock == null && !allowSharedFallback && !finalAttempt) {
+                throw IllegalStateException("桌面壁纸 leash 暂未就绪，等待确认是否为共用 leash")
+            }
+        }
+
+        val shared = leashes[false] == null && hasDeskMount && leashes[true] != null
         sharedLeash = shared
         val dropDesk = shared && hasLockMount
 
@@ -829,6 +870,8 @@ internal object AliveRenderer {
             mounts.addAll(kept)
         }
         check(kept.isNotEmpty()) { "全部目标挂载失败（scope=$scope）" }
+        hasLockMountLive = mounts.any { it.locked }
+        hasDeskMountLive = mounts.any { !it.locked }
         if (!sharedLeash && leashes[true] != null && leashes[false] != null && kept.size == 2) {
             wallpaperLayers.whileActive {
                 AliveAodWallpaperBridge.setSources(
@@ -839,10 +882,8 @@ internal object AliveRenderer {
         } else {
             AliveAodWallpaperBridge.setSources(null, null)
         }
-        // 记下这次挂到的 leash 签名，供事件驱动自检比对（2026-11-14）
-        // ⚠️ 与 `probeLeashSig()` **同一口径**：去掉 `/@0x…`（identityHashCode），
-        // 否则这里记一次、探针算一次，两次的 Java 对象不同 ⇒ 恒不相等（v1.22.103）。
-        attachedLeashSig = (leashes[true] ?: leashes[false])?.toString()?.substringBefore("/@")
+        // 同时记录锁屏与桌面两条 leash 签名，任一条新建/重建都能被 checkLeashFresh 发现。
+        attachedLeashSig = WallpaperLeash.signature(javaClass.classLoader)
     }
 
     /**
@@ -857,7 +898,11 @@ internal object AliveRenderer {
         var attempt = 0
         while (true) {
             try {
-                attachToLeash(scope)
+                attachToLeash(
+                    scope,
+                    allowSharedFallback = attempt >= 4,
+                    finalAttempt = attempt >= 23,
+                )
                 if (attempt > 0) HookRuntime.log("$TAG 挂载重试成功（第 ${attempt + 1} 次）")
                 return
             } catch (e: IllegalStateException) {
@@ -3225,23 +3270,7 @@ internal object AliveRenderer {
      * 解锁 / 锁屏 / AOD 三种状态可见的 token 不同，但**签名变化 = 壁纸层被重建**
      * （killall miwallpaper / 换壁纸 / 系统重建），这正是要发现的事件。
      */
-    private fun probeLeashSig(): String? = runCatching {
-        val wmg = Class.forName("android.view.WindowManagerGlobal", false, javaClass.classLoader)
-        val inst = wmg.getMethod("getInstance").invoke(null)
-        val gw = wmg.getMethod(
-            "getWallpaperByShowWhenLocked",
-            Int::class.javaPrimitiveType,
-            Boolean::class.javaPrimitiveType,
-        )
-        val token = gw.invoke(inst, 0, true) ?: gw.invoke(inst, 0, false) ?: return null
-        // ⚠️ **必须去掉 `/@0x…`**（v1.22.103）：`SurfaceControl.toString()` 会追加
-        // `"/@" + identityHashCode(this)`，而每次反射都拿到**新的 Java wrapper 对象**
-        // ⇒ 两次 toString 必然不同 ⇒ 签名永远对不上 ⇒ 每个事件点（亮屏 / 解锁 / 出 AOD /
-        // 回前台 / 60s 兜底）都误判「壁纸层已变化」并重挂。重挂那一瞬我们的层脱离父层，
-        // SurfaceFlinger 重合成 1~2 帧 ⇒ 露出**系统壁纸**（用户 2026-11-14 报的「偶发漏壁纸」）。
-        // 保留 `Surface(name=… #60448)` 这一段：系统真的重建壁纸层时层号会变，检测能力不变。
-        token.javaClass.getMethod("getLeash").invoke(token)?.toString()?.substringBefore("/@")
-    }.getOrNull()
+    private fun probeLeashSig(): String? = WallpaperLeash.signature(javaClass.classLoader)
 
     /**
      * **事件驱动的壁纸层自检**（2026-11-14）。
@@ -3253,19 +3282,37 @@ internal object AliveRenderer {
      * + [startLeashProbe] 的 60s 兜底覆盖。
      */
     internal fun checkLeashFresh(reason: String) {
-        if (runningKey == null) return
+        val k = runningKey ?: return
+        val s = runningScope
         val sig = probeLeashSig() ?: return
         val old = attachedLeashSig
-        if (old == null) {
-            attachedLeashSig = sig
-            return
+        val missing = !isHealthy(s)
+        if (!missing) {
+            if (old == null) {
+                attachedLeashSig = sig
+                return
+            }
+            if (sig == old) return
         }
-        if (sig == old) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastRemountAt < remountDebounceMs) return
         lastRemountAt = now
+        if (missing) {
+            val ctx = appCtx ?: return
+            HookRuntime.log("$TAG 检测到缺失挂载点（$reason，lock=$hasLockMountLive desk=$hasDeskMountLive）→ 重建渲染器")
+            stopInternal("补建挂载点")
+            val req = wallpaperLayers.requestStart()
+            if (wallpaperLayers.begin(req)) {
+                runCatching { startInternal(ctx, k, s) }
+                    .onFailure {
+                        HookRuntime.log("$TAG 补建挂载点失败：${it.javaClass.simpleName}: ${it.message}")
+                        stopInternal("补建失败")
+                    }
+            }
+            return
+        }
         HookRuntime.log("$TAG 壁纸层已变化（$reason）→ 重新挂载：old=$old new=$sig")
-        runCatching { attachToLeashWithRetry(runningScope) }
+        runCatching { attachToLeashWithRetry(s) }
             .onFailure {
                 HookRuntime.log("$TAG 重新挂载失败：${it.javaClass.simpleName}: ${it.message}")
             }
@@ -3419,6 +3466,9 @@ internal object AliveRenderer {
         }
         mounts.forEach { runCatching { it.surface.release() } }
         mounts.clear()
+        hasLockMountLive = false
+        hasDeskMountLive = false
+        attachedLeashSig = null
 
         runCatching {
             val d = display

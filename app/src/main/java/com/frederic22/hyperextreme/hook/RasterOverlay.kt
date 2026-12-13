@@ -661,6 +661,19 @@ internal object RasterOverlay {
             super.onSizeChanged(w, h, oldw, oldh)
             pivotX = w * 0.5f
             pivotY = h * 0.4f
+            // 内屏竖/横屏切换时 View 尺寸在 1916×2160 ↔ 2160×1916 间变化，旧比例主体位图必须重裁。
+            if (oldw > 0 && oldh > 0 && (w != oldw || h != oldh)) {
+                loadToken.incrementAndGet()
+                bitmaps.values.forEach { runCatching { it.recycle() } }
+                bitmaps.clear()
+                shaders.clear()
+                sharedShaders.clear()
+                sharedRefs.clear()
+                missing.clear()
+                loading.clear()
+                ensureBitmaps(sceneFrom, sceneTo)
+                invalidate()
+            }
         }
 
         private fun empty(): BitmapShader {

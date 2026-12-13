@@ -124,6 +124,22 @@ internal object DynamicRenderer {
 
     fun isRunning(): Boolean = started && runningKey != null
 
+    /** 当前挂载是否完整且壁纸 leash 未换代（供折叠路由与亮屏恢复判定，2026-12-14）。 */
+    fun isHealthy(expectedScope: Int): Boolean {
+        if (!isRunning() || runningScope != expectedScope) return false
+        val needLock = expectedScope != com.frederic22.hyperextreme.data.MaskPrefs.SPATIAL_SCOPE_DESKTOP
+        val needDesk = expectedScope != com.frederic22.hyperextreme.data.MaskPrefs.SPATIAL_SCOPE_LOCK && !sharedLeash
+        if (needLock && !hasLockMountLive) return false
+        if (needDesk && !hasDeskMountLive) return false
+        return !isLeashStale()
+    }
+
+    fun isLeashStale(): Boolean {
+        val old = attachedLeashSig ?: return false
+        val now = WallpaperLeash.signature(javaClass.classLoader) ?: return false
+        return now != old
+    }
+
     private fun startRunnable(
         ctx: Context,
         key: String,
@@ -174,6 +190,10 @@ internal object DynamicRenderer {
     private val layers = WallpaperLayerCleanup("DYN")
     private var mountRequest = 0L
     private val mounts = ArrayList<Mount>(2)
+    @Volatile private var attachedLeashSig: String? = null
+    @Volatile private var sharedLeash = false
+    @Volatile private var hasLockMountLive = false
+    @Volatile private var hasDeskMountLive = false
     private var display: EGLDisplay? = null
     private var context: EGLContext? = null
     private var eglConfig: EGLConfig? = null
@@ -292,9 +312,9 @@ internal object DynamicRenderer {
             target = t
             pos = t
         }
-        val metrics = ctx.resources.displayMetrics
-        screenW = metrics.widthPixels
-        screenH = metrics.heightPixels
+        val screenSize = HookRuntime.wallpaperScreenSize()
+        screenW = screenSize.width
+        screenH = screenSize.height
         if (screenW <= 0 || screenH <= 0) throw IllegalStateException("屏幕尺寸异常")
         val fm = readFrameSize(ctx, key)
         frameW = fm.first
@@ -384,7 +404,7 @@ internal object DynamicRenderer {
         } else {
             registerSensor()
         }
-        attachToLeash()
+        attachToLeashWithRetry(scope)
         mounted = true
         lastStepAt = SystemClock.uptimeMillis()
         // ⚠️ 必须在 scheduleNext 之前置位：runnable 的第一行就是 `if (!started) return`，
@@ -415,6 +435,10 @@ internal object DynamicRenderer {
             m.eglSurface = null
         }
         mounts.clear()
+        hasLockMountLive = false
+        hasDeskMountLive = false
+        attachedLeashSig = null
+        sharedLeash = false
         runCatching { layers.detach() }
 
         // 先删 GL 对象，再销毁上下文（否则 glDelete* 没有当前上下文，纹理只会在进程退出时回收）。
@@ -461,9 +485,9 @@ internal object DynamicRenderer {
         } else {
             lastStepAt = 0L
             registerSensor()
-            // 壁纸层可能被系统重建过：层失效就重挂。
-            if (mounts.any { !it.sc.isValid }) {
-                log("壁纸层已失效 → 重新挂载")
+            // 壁纸层可能被系统重建过：SC 失效或父 leash 签名变化都要重挂。
+            if (mounts.any { !it.sc.isValid } || isLeashStale()) {
+                log("壁纸层已失效或 leash 变化 → 重新挂载")
                 val k = key
                 val s = runningScope
                 val d = runningDisplay
@@ -685,7 +709,11 @@ internal object DynamicRenderer {
 
     // ───────────────────────────── 挂载（与 Alive 同构）─────────────────────────────
 
-    private fun attachToLeash() {
+    private fun attachToLeash(
+        scope: Int,
+        allowSharedFallback: Boolean = false,
+        finalAttempt: Boolean = false,
+    ) {
         val wmgClass = Class.forName("android.view.WindowManagerGlobal", false, javaClass.classLoader)
         val inst = wmgClass.getMethod("getInstance").invoke(null)
         val gw = wmgClass.getMethod(
@@ -710,8 +738,26 @@ internal object DynamicRenderer {
         val leashes = HashMap<Boolean, Any?>()
         leashes[true] = leashOf(true)
         leashes[false] = leashOf(false)
-        val shared = leashes[false] == null && mounts.any { !it.locked } && leashes[true] != null
-        val dropDesk = shared && mounts.any { it.locked }
+        val hasLockMount = mounts.any { it.locked }
+        val hasDeskMount = mounts.any { !it.locked }
+        val separateLock = WallpaperLeash.hasSeparateLockWallpaper(appCtx)
+        if (hasLockMount && leashes[true] == null && !finalAttempt) {
+            throw IllegalStateException("锁屏壁纸 leash 尚未就绪（桌面 leash=${leashes[false] != null}）")
+        }
+        if (hasDeskMount && leashes[false] == null) {
+            if (leashes[true] == null) {
+                throw IllegalStateException("锁屏与桌面壁纸 leash 均未就绪")
+            }
+            if (separateLock == true && !finalAttempt) {
+                throw IllegalStateException("桌面壁纸 leash 尚未就绪（双壁纸模式）")
+            }
+            if (separateLock == null && !allowSharedFallback && !finalAttempt) {
+                throw IllegalStateException("桌面壁纸 leash 暂未就绪，等待确认共用状态")
+            }
+        }
+        val shared = leashes[false] == null && hasDeskMount && leashes[true] != null
+        sharedLeash = shared
+        val dropDesk = shared && hasLockMount
         val kept = ArrayList<Mount>(mounts.size)
         for (m in mounts) {
             if (dropDesk && !m.locked) {
@@ -742,7 +788,42 @@ internal object DynamicRenderer {
             mounts.clear()
             mounts.addAll(kept)
         }
+        check(kept.isNotEmpty()) { "全部目标挂载失败（scope=$scope）" }
+        hasLockMountLive = mounts.any { it.locked }
+        hasDeskMountLive = mounts.any { !it.locked }
+        attachedLeashSig = WallpaperLeash.signature(javaClass.classLoader)
         log("挂载完成：${mounts.size} 层（lock=${mounts.count { it.locked }}）")
+    }
+
+    private fun attachToLeashWithRetry(scope: Int) {
+        var attempt = 0
+        while (true) {
+            try {
+                attachToLeash(
+                    scope,
+                    allowSharedFallback = attempt >= 4,
+                    finalAttempt = attempt >= 23,
+                )
+                if (attempt > 0) log("挂载重试成功（第 ${attempt + 1} 次）")
+                return
+            } catch (e: IllegalStateException) {
+                if (!layers.acceptingLayers) throw e
+                attempt++
+                if (attempt >= 24) {
+                    log("挂载重试耗尽（24 次），判启动失败：${e.message}")
+                    throw e
+                }
+                if (attempt == 1 || attempt % 4 == 0) {
+                    log("壁纸层未就绪（$attempt/24），250ms 后重试：${e.message}")
+                }
+                try {
+                    Thread.sleep(250L)
+                } catch (ie: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw e
+                }
+            }
+        }
     }
 
     // ───────────────────────────── GL 编译 ─────────────────────────────

@@ -10,10 +10,12 @@ package com.frederic22.hyperextreme.hook
 
 import android.app.KeyguardManager
 import android.content.Context
+import android.os.SystemClock
 import com.frederic22.hyperextreme.data.AliveFlag
 import com.frederic22.hyperextreme.data.FoldFlag
 import com.frederic22.hyperextreme.data.FoldSlot
 import com.frederic22.hyperextreme.data.FoldSlotFlag
+import com.frederic22.hyperextreme.data.HookWallpaperControl
 import com.frederic22.hyperextreme.data.MaskPrefs
 import com.frederic22.hyperextreme.data.RasterFlag
 import com.frederic22.hyperextreme.data.SpatialFlag
@@ -30,20 +32,28 @@ internal object FoldEffectRouter {
             var lastSpec: String? = null
             var lastAliveGlobal = false
             var lastDynamicGlobal = false
+            var lastGen = ""
+            var lastWpPid = 0
+            var lastScreenSize = ""
+            var lastHealthCheckAt = 0L
             while (true) {
                 try {
                     Thread.sleep(TICK_MS)
                     val ctx = HookRuntime.appContext()
                     if (ctx == null) continue
+                    val wpPid = HookRuntime.systemProperty(WallpaperProcWatch.PROP_PID)
+                        .trim().toIntOrNull() ?: 0
                     val foldActive = HookRuntime.systemProperty(FoldFlag.PROP_ACTIVE).trim() == "1"
                     val multi = HookRuntime.systemProperty(FoldFlag.PROP_MULTI).trim() == "1"
                     if (!foldActive || !multi) {
+                        if (wpPid != 0) lastWpPid = wpPid
                         if (lastSlot != null) {
                             // foldActive 仍开但 multi 暂时为 0：这是「应用壁纸」的过渡态，
                             // 只强制关闭当前链，不能让普通视差回落到全局背景。
-                            stopAll(ctx, release = !foldActive)
+                            stopAll(ctx, release = !foldActive, bumpStops = true)
                             lastSlot = null
                             lastSpec = null
+                            lastScreenSize = ""
                             lastAliveGlobal = false
                             lastDynamicGlobal = false
                         }
@@ -52,23 +62,90 @@ internal object FoldEffectRouter {
                     val slot = activeSlot(ctx) ?: continue
                     val spec = HookRuntime.systemProperty(FoldSlotFlag.specProp(slot))
                         .trim().ifEmpty { "none" }
-                    if (slot.key == lastSlot && spec == lastSpec) continue
+                    val gen = HookRuntime.systemProperty(FoldFlag.PROP_GEN).trim()
+                    val curScreenSize = HookRuntime.wallpaperScreenSize().let { "${it.width}x${it.height}" }
+                    var forceRestart = false
+                    if (gen.isNotEmpty() && gen != lastGen) {
+                        if (lastGen.isNotEmpty() && lastSlot != null) {
+                            log("检测到新应用代次（$lastGen → $gen）→ 强制重挂")
+                            forceRestart = true
+                        }
+                        lastGen = gen
+                    }
+                    if (wpPid != 0) {
+                        if (lastWpPid != 0 && wpPid != lastWpPid) {
+                            log("检测到壁纸进程重启（pid $lastWpPid → $wpPid）→ 等沉降后重挂")
+                            lastWpPid = wpPid
+                            runCatching { Thread.sleep(900L) }
+                            forceRestart = true
+                        } else {
+                            lastWpPid = wpPid
+                        }
+                    }
+                    if (!forceRestart && lastSlot == slot.key && lastScreenSize.isNotEmpty() && curScreenSize != lastScreenSize) {
+                        // 内屏竖/横屏切换（1916×2160 ↔ 2160×1916）：
+                        // 光栅走渲染器内部无闪烁原地重建（保留当前 pan 角度），其它效果链直接按新尺寸重挂。
+                        if (spec.startsWith("raster|")) {
+                            log("检测到内屏旋转尺寸变化（$lastScreenSize → $curScreenSize）→ 通知光栅原地重建画布")
+                            RasterRenderer.onDisplaySizeChanged()
+                            lastScreenSize = curScreenSize
+                        } else if (spec.startsWith("alive|") || spec.startsWith("spatial|") || spec.startsWith("fold|")) {
+                            log("检测到内屏旋转尺寸变化（$lastScreenSize → $curScreenSize）→ 按新尺寸重挂（${slot.key}）")
+                            forceRestart = true
+                        } else {
+                            lastScreenSize = curScreenSize
+                        }
+                    }
+                    val now = SystemClock.elapsedRealtime()
+                    if (!forceRestart && slot.key == lastSlot && spec == lastSpec) {
+                        // 周期健康巡检：兜底「缺失挂载点 / 动态渲染器停跑 / leash 换代」
+                        if (now - lastHealthCheckAt >= 2000L) {
+                            lastHealthCheckAt = now
+                            val unhealthy = when {
+                                spec.startsWith("fold|") -> {
+                                    val expected = when {
+                                        lastDynamicGlobal -> MaskPrefs.SPATIAL_SCOPE_GLOBAL
+                                        slot.isLock -> MaskPrefs.SPATIAL_SCOPE_LOCK
+                                        else -> MaskPrefs.SPATIAL_SCOPE_DESKTOP
+                                    }
+                                    !DynamicRenderer.isHealthy(expected)
+                                }
+                                spec.startsWith("alive|") -> {
+                                    val expected = when {
+                                        lastAliveGlobal -> MaskPrefs.SPATIAL_SCOPE_GLOBAL
+                                        slot.isLock -> MaskPrefs.SPATIAL_SCOPE_LOCK
+                                        else -> MaskPrefs.SPATIAL_SCOPE_DESKTOP
+                                    }
+                                    AliveRenderer.isRunning() && !AliveRenderer.isHealthy(expected)
+                                }
+                                else -> false
+                            }
+                            if (unhealthy) {
+                                log("当前槽位效果挂载不完整或 leash 失效（${slot.key} / $spec）→ 触发重建")
+                                forceRestart = true
+                            }
+                        }
+                        if (!forceRestart) continue
+                    }
                     val sibling = sibling(slot)
                     val siblingSpec = HookRuntime.systemProperty(FoldSlotFlag.specProp(sibling))
                         .trim().ifEmpty { "none" }
                     // 同一个 Alive 卡同时用于锁屏槽和桌面槽时，用全局 scope 一次挂两层；
-                    // 锁屏↔桌面切换只复用已运行的全链，避免 stop/start 造成解锁闪一下。
+                    // 锁屏↔桌面切换仅在当前全局链健康（锁屏/桌面两份都已挂载）时复用。
                     val sameAlivePair = aliveIdentity(spec) != null &&
                         aliveIdentity(spec) == aliveIdentity(siblingSpec)
-                    val reuseGlobal = sameAlivePair && lastAliveGlobal &&
-                        lastSlot == sibling.key && aliveIdentity(lastSpec.orEmpty()) == aliveIdentity(spec)
+                    val reuseGlobal = !forceRestart && sameAlivePair && lastAliveGlobal &&
+                        lastSlot == sibling.key &&
+                        aliveIdentity(lastSpec.orEmpty()) == aliveIdentity(spec) &&
+                        AliveRenderer.isHealthy(MaskPrefs.SPATIAL_SCOPE_GLOBAL)
                     // 折叠动态同理：内屏锁屏+桌面选同一段素材时，一次挂两层，解锁复用不重启。
                     val dynIdentity = dynamicIdentity(spec)
                     val sameDynamicPair = dynIdentity != null &&
                         dynIdentity == dynamicIdentity(siblingSpec)
-                    val reuseDynamic = sameDynamicPair && lastDynamicGlobal &&
+                    val reuseDynamic = !forceRestart && sameDynamicPair && lastDynamicGlobal &&
                         lastSlot == sibling.key &&
-                        dynamicIdentity(lastSpec.orEmpty()) == dynIdentity
+                        dynamicIdentity(lastSpec.orEmpty()) == dynIdentity &&
+                        DynamicRenderer.isHealthy(MaskPrefs.SPATIAL_SCOPE_GLOBAL)
                     log("可见槽位=${slot.key} 规格=$spec（旧=${lastSlot}/${lastSpec}）")
                     if (reuseGlobal) {
                         setProp(
@@ -78,6 +155,7 @@ internal object FoldEffectRouter {
                         log("复用全局 Alive 链（${slot.key} ↔ ${sibling.key}，不重启渲染器）")
                         lastSlot = slot.key
                         lastSpec = spec
+                        lastScreenSize = curScreenSize
                         lastDynamicGlobal = false
                         continue
                     }
@@ -85,10 +163,11 @@ internal object FoldEffectRouter {
                         log("复用全局折叠动态链（${slot.key} ↔ ${sibling.key}，不重启渲染器）")
                         lastSlot = slot.key
                         lastSpec = spec
+                        lastScreenSize = curScreenSize
                         lastAliveGlobal = false
                         continue
                     }
-                    stopAll(ctx, release = false)
+                    stopAll(ctx, release = false, bumpStops = forceRestart)
                     start(
                         ctx,
                         slot,
@@ -98,8 +177,10 @@ internal object FoldEffectRouter {
                     )
                     lastSlot = slot.key
                     lastSpec = spec
+                    lastScreenSize = curScreenSize
                     lastAliveGlobal = sameAlivePair
                     lastDynamicGlobal = sameDynamicPair
+                    lastHealthCheckAt = SystemClock.elapsedRealtime()
                 } catch (t: Throwable) {
                     log("异常：${t.javaClass.simpleName}: ${t.message}")
                     runCatching { Thread.sleep(500L) }
@@ -146,17 +227,29 @@ internal object FoldEffectRouter {
         return FoldSlot.fromKey("${if (inner) "inner" else "outer"}_${if (locked) "lock" else "home"}")
     }
 
-    private fun stopAll(ctx: Context, release: Boolean) {
+    private fun stopAll(ctx: Context, release: Boolean, bumpStops: Boolean = false) {
         // 视差是 SystemUI 内进程对象：释放覆盖（普通视差可恢复）或强制关闭。
         runCatching {
             if (release) ParallaxBg.onFoldRouterRelease(ctx) else ParallaxBg.onFoldRouterForceOff(ctx)
         }
-        // 三条重链：先清 active，避免旧链继续出帧。
+        // 三条重链：先清 active，避免旧链继续出帧；强制重挂时顺手递增 stop 属性，
+        // 保证 HookEntry 轮询即使没赶上 active=0 也会清空 lastKey 并在同 tick 重建渲染器。
         setProp(RasterFlag.PROP_ACTIVE, "0")
         setProp(SpatialFlag.PROP_ACTIVE, "0")
         setProp(AliveFlag.PROP_ACTIVE, "0")
+        if (bumpStops) {
+            val stamp = "fold-${SystemClock.elapsedRealtimeNanos()}"
+            setProp(HookWallpaperControl.Chain.RASTER.stopProperty, stamp)
+            setProp(HookWallpaperControl.Chain.SPATIAL.stopProperty, stamp)
+            setProp(HookWallpaperControl.Chain.ALIVE.stopProperty, stamp)
+        }
         // 折叠动态不是属性驱动的常驻链：直接释放 GL 层与传感器。
         DynamicRenderer.stop()
+        wakePolls()
+    }
+
+    private fun wakePolls() {
+        synchronized(Coexist.tickLock) { Coexist.tickLock.notifyAll() }
     }
 
     private fun start(
@@ -222,6 +315,7 @@ internal object FoldEffectRouter {
         setProp(RasterFlag.PROP_MIRROR, if (mirror) "1" else "0")
         setProp(RasterFlag.PROP_FOLD_DISPLAY, display.toString())
         setProp(RasterFlag.PROP_ACTIVE, "1")
+        wakePolls()
         log("启动光栅槽位=${slot.key} key=$id scope=$scope display=$display")
     }
 
@@ -239,6 +333,7 @@ internal object FoldEffectRouter {
         setProp(SpatialFlag.PROP_CROP, crop.replace(" ", ""))
         setProp(SpatialFlag.PROP_FOLD_DISPLAY, display.toString())
         setProp(SpatialFlag.PROP_ACTIVE, "1")
+        wakePolls()
         log("启动空间槽位=${slot.key} key=$key scope=$scope display=$display")
     }
 
@@ -265,6 +360,7 @@ internal object FoldEffectRouter {
         setProp(AliveFlag.PROP_DEPTH, if (depth) "1" else "0")
         setProp(AliveFlag.PROP_FOLD_DISPLAY, display.toString())
         setProp(AliveFlag.PROP_ACTIVE, "1")
+        wakePolls()
         log(
             "启动 Alive 槽位=${slot.key} key=$id style=$style display=$display scope=$scope" +
                 if (forceGlobal) "（锁屏+桌面同卡，全局链）" else "",

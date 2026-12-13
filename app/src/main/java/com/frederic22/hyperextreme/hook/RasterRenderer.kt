@@ -600,14 +600,23 @@ internal object RasterRenderer {
     private var slowLogged = 0
     private var eglErrLogged = false
 
+    /** 屏幕旋转监听（内屏竖/横屏 1916×2160 ↔ 2160×1916 切换时即时重建画布与纹理）。 */
+    private var displayListener: android.hardware.display.DisplayManager.DisplayListener? = null
+    private var displayManager: android.hardware.display.DisplayManager? = null
+    private var resizeRetryRun: Runnable? = null
+
+    fun onDisplaySizeChanged() {
+        handler?.post { checkDisplaySizeChange() }
+    }
+
     // ───────────────────────────── 启动 ─────────────────────────────
 
     private fun startInternal(ctx: Context, key: String, scope: Int) {
         val t0 = SystemClock.elapsedRealtime()
         appCtx = ctx
-        val dm = HookRuntime.displayMetrics()
-        screenW = dm.widthPixels
-        screenH = dm.heightPixels
+        val screenSize = HookRuntime.wallpaperScreenSize()
+        screenW = screenSize.width
+        screenH = screenSize.height
 
         images = readItems(ctx, key)
         // 视频组没有图片条目（`items` 为空是正常的）⇒ 这里不能按"必须有图"判。
@@ -850,6 +859,7 @@ internal object RasterRenderer {
             )
         }
         watchScreen(ctx)
+        watchDisplay(ctx)
         RasterFlag.pushRendering(true)
         HookRuntime.log(
             "RASTER 渲染器已启动：key=$key scope=$scope 图 ${images.size} 张，" +
@@ -874,8 +884,12 @@ internal object RasterRenderer {
         runCatching { SpatialForegroundHider.refresh() }
     }
 
-    /** 把每个挂载目标 reparent 到系统的壁纸 leash（逐条容错，挂不上的丢弃）。 */
-    private fun attachToLeash(scope: Int) {
+    /** 把每个挂载目标 reparent 到系统的壁纸 leash（未就绪时重试，避免半就绪丢层）。 */
+    private fun attachToLeash(
+        scope: Int,
+        allowSharedFallback: Boolean = false,
+        finalAttempt: Boolean = false,
+    ) {
         val wmgClass = Class.forName("android.view.WindowManagerGlobal", false, javaClass.classLoader)
         val inst = wmgClass.getMethod("getInstance").invoke(null)
         val gw = wmgClass.getMethod(
@@ -903,16 +917,26 @@ internal object RasterRenderer {
         val leashes = HashMap<Boolean, Any?>()
         leashes[true] = leashOf(true)
         leashes[false] = leashOf(false)
-        // 同一张壁纸时系统只有一条 token，桌面那条返回 null ⇒ 复用锁屏那条。
-        // ⚠️ 但**不能挂两份**到同一条 leash 上：完全重叠，被遮住的那份 swap 会阻塞。
-        // 这个标志必须留给淡出用（`fadeOutOnUnlock` 见到它就整段跳过）——
-        // 光栅不换系统壁纸，所以这条分支是**常态**，不是边缘情况。
         val hasLockMount = mounts.any { it.locked }
-        val shared = leashes[false] == null && mounts.any { !it.locked } && leashes[true] != null
+        val hasDeskMount = mounts.any { !it.locked }
+        val separateLock = WallpaperLeash.hasSeparateLockWallpaper(appCtx)
+        if (hasLockMount && leashes[true] == null && !finalAttempt) {
+            throw IllegalStateException("锁屏壁纸 leash 尚未就绪（桌面 leash=${leashes[false] != null}）")
+        }
+        if (hasDeskMount && leashes[false] == null) {
+            if (leashes[true] == null) {
+                throw IllegalStateException("锁屏与桌面壁纸 leash 均未就绪")
+            }
+            if (separateLock == true && !finalAttempt) {
+                throw IllegalStateException("桌面壁纸 leash 尚未就绪（双壁纸模式）")
+            }
+            if (separateLock == null && !allowSharedFallback && !finalAttempt) {
+                throw IllegalStateException("桌面壁纸 leash 暂未就绪，等待确认共用状态")
+            }
+        }
+        // 同一张壁纸时系统只有一条 token，桌面那条返回 null ⇒ 复用锁屏那条。
+        val shared = leashes[false] == null && hasDeskMount && leashes[true] != null
         sharedLeash = shared
-        // ⚠️ 只有「同时还有锁屏份」时才能丢桌面份；**仅桌面档没有第二份**，
-        // 丢了就一个不剩 ⇒ check(mounts.isNotEmpty()) 直接失败 = 点应用没反应
-        // （2026-11-05 问题一）。
         val dropDesk = shared && hasLockMount
         desktopOnlyShared = shared && !hasLockMount
 
@@ -986,18 +1010,22 @@ internal object RasterRenderer {
         var attempt = 0
         while (true) {
             try {
-                attachToLeash(scope)
+                attachToLeash(
+                    scope,
+                    allowSharedFallback = attempt >= 4,
+                    finalAttempt = attempt >= 23,
+                )
                 if (attempt > 0) HookRuntime.log("RASTER 挂载重试成功（第 ${attempt + 1} 次）")
                 return
             } catch (e: IllegalStateException) {
                 if (!wallpaperLayers.acceptingLayers) throw e
                 attempt++
-                if (attempt >= 8) {
-                    HookRuntime.log("RASTER 挂载重试耗尽（8 次），判启动失败：${e.message}")
+                if (attempt >= 24) {
+                    HookRuntime.log("RASTER 挂载重试耗尽（24 次），判启动失败：${e.message}")
                     throw e
                 }
-                if (attempt == 1 || attempt % 2 == 0) {
-                    HookRuntime.log("RASTER 壁纸层未就绪（$attempt/8），250ms 后重试：${e.message}")
+                if (attempt == 1 || attempt % 4 == 0) {
+                    HookRuntime.log("RASTER 壁纸层未就绪（$attempt/24），250ms 后重试：${e.message}")
                 }
                 try {
                     Thread.sleep(250L)
@@ -1020,6 +1048,11 @@ internal object RasterRenderer {
         fgPaused = false
         runCatching { sensorListener?.let { sensorManager?.unregisterListener(it) } }
         runCatching { screenReceiver?.let { appCtx?.unregisterReceiver(it) } }
+        runCatching { displayListener?.let { displayManager?.unregisterDisplayListener(it) } }
+        resizeRetryRun?.let { handler?.removeCallbacks(it) }
+        resizeRetryRun = null
+        displayListener = null
+        displayManager = null
         sensorListener = null
         sensorManager = null
         screenReceiver = null
@@ -1162,17 +1195,243 @@ internal object RasterRenderer {
         }.onFailure { HookRuntime.log("RASTER 传感器注册失败：${it.message}") }
     }
 
-    /** 屏幕旋转（横屏时陀螺要换轴）；500ms 缓存。 */
+    /** 屏幕旋转（横屏时陀螺要换轴）；500ms 缓存。旋转变化时顺手触发画布尺寸校验。 */
     private fun currentRotation(): Int {
         val now = SystemClock.elapsedRealtime()
         if (now - rotAt < 500L) return displayRot
         rotAt = now
+        val prev = displayRot
         displayRot = runCatching {
             val dm = appCtx?.getSystemService(Context.DISPLAY_SERVICE)
                 as? android.hardware.display.DisplayManager
             dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.rotation
         }.getOrNull() ?: Surface.ROTATION_0
+        if (displayRot != prev) {
+            checkDisplaySizeChange()
+        }
         return displayRot
+    }
+
+    /** 监听主屏尺寸/旋转变化：内屏竖/横屏切换（1916×2160 ↔ 2160×1916）时即时重建画布与纹理。 */
+    private fun watchDisplay(ctx: Context) {
+        val dm = ctx.getSystemService(Context.DISPLAY_SERVICE)
+            as? android.hardware.display.DisplayManager ?: return
+        val h = handler ?: return
+        val listener = object : android.hardware.display.DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId != android.view.Display.DEFAULT_DISPLAY) return
+                rotAt = 0L
+                h.post { checkDisplaySizeChange() }
+            }
+        }
+        runCatching {
+            dm.registerDisplayListener(listener, h)
+            displayManager = dm
+            displayListener = listener
+        }.onFailure {
+            HookRuntime.log("RASTER DisplayListener 注册失败：${it.message}")
+        }
+    }
+
+    /** GL 线程校验当前壁纸窗口画布尺寸；变化时原子替换 SurfaceControl 并按新比例重裁纹理。 */
+    private fun checkDisplaySizeChange() {
+        if (runningKey == null || !wallpaperLayers.acceptingLayers) return
+        val d = display ?: return
+        val c = context ?: return
+        val cfg = eglConfig ?: return
+        if (mounts.isEmpty()) return
+        val target = HookRuntime.wallpaperScreenSize()
+        val newW = target.width
+        val newH = target.height
+        if (newW <= 0 || newH <= 0 || (newW == screenW && newH == screenH)) return
+
+        val oldW = screenW
+        val oldH = screenH
+        val oldMounts = ArrayList(mounts)
+
+        // 先确认对应的系统壁纸 leash 都拿得到，避免过渡帧半就绪时把旧层撤掉导致黑屏。
+        val leashes = runCatching { queryLeashesForResize() }.getOrNull()
+        val resolvedLeashes = HashMap<Boolean, Any>()
+        if (leashes != null) {
+            for (m in oldMounts) {
+                val leash = leashes[m.locked] ?: if (sharedLeash) leashes[true] else null
+                if (leash != null) resolvedLeashes[m.locked] = leash
+            }
+        }
+        if (resolvedLeashes.size != oldMounts.size) {
+            scheduleResizeRetry()
+            return
+        }
+        resizeRetryRun?.let { handler?.removeCallbacks(it) }
+        resizeRetryRun = null
+
+        val newMounts = ArrayList<Mount>(oldMounts.size)
+        try {
+            for (old in oldMounts) {
+                val name = if (old.locked) "he-raster-lock" else "he-raster-desk"
+                val sc = android.view.SurfaceControl.Builder()
+                    .setName(name)
+                    .setBufferSize(newW, newH)
+                    .build()
+                wallpaperLayers.track(sc)
+                val surface = Surface(sc)
+                val es = EGL14.eglCreateWindowSurface(
+                    d, cfg, surface, intArrayOf(EGL14.EGL_NONE), 0,
+                )
+                if (es == null || es == EGL14.EGL_NO_SURFACE) {
+                    runCatching { surface.release() }
+                    wallpaperLayers.discard(listOf(sc))
+                    error("eglCreateWindowSurface 失败（${newW}×$newH）")
+                }
+                newMounts.add(Mount(old.locked, sc, surface, es))
+            }
+
+            check(EGL14.eglMakeCurrent(d, newMounts[0].eglSurface, newMounts[0].eglSurface, c)) {
+                "eglMakeCurrent 失败（resize）"
+            }
+
+            screenW = newW
+            screenH = newH
+            stripePeriodPx = RasterGlCore.periodPxOf(style, screenW.toFloat())
+            frostCellPx = screenW * (RasterGlCore.FROST_CELL_PX_1200 / RasterGlCore.STRIPE_BASE_W)
+
+            if (videoMode) {
+                val src = videoSrc
+                if (src != null && src.width > 0 && src.height > 0) {
+                    val sa = src.width.toFloat() / src.height
+                    val da = screenW.toFloat() / screenH
+                    videoCrop = if (sa > da) {
+                        val sx = da / sa
+                        floatArrayOf(sx, 1f, (1f - sx) / 2f, 0f)
+                    } else {
+                        val sy = sa / da
+                        floatArrayOf(1f, sy, 0f, (1f - sy) / 2f)
+                    }
+                }
+            } else {
+                // 清掉旧比例纹理与 CPU 预取池，让下一帧按新 screenW×screenH 重新 cover 裁剪。
+                // 跳过当前被 RasterOverlay pin 住的位图 recycle，避免主线程/RenderThread 竞态，交由 GC 回收。
+                for (i in slotTex.indices) {
+                    if (slotTex[i] != 0) {
+                        runCatching { GLES20.glDeleteTextures(1, intArrayOf(slotTex[i]), 0) }
+                        slotTex[i] = 0
+                    }
+                    slotIdx[i] = -1
+                    slotUv[i] = floatArrayOf(1f, 1f, 0f, 0f)
+                }
+                for ((k, b) in preloaded) {
+                    if (k !in pinned) runCatching { b.recycle() }
+                }
+                preloaded.clear()
+                preloading.clear()
+            }
+
+            // 先向未挂树的 newMounts 渲染一帧（不会阻塞 swap），确保上屏瞬间即有新比例画面。
+            mounts.clear()
+            mounts.addAll(newMounts)
+            lastDrawnF = -1f
+            lastDrawnDim = -1f
+            dirty = true
+            drawEveryMount()
+
+            // 同一个 Transaction 内原子挂上新层并撤掉旧层，消除旋转闪烁。
+            val txClass = Class.forName(
+                "android.view.SurfaceControl\$Transaction", false, javaClass.classLoader,
+            )
+            val tx = txClass.getConstructor().newInstance()
+            val reparent = txClass.getMethod(
+                "reparent",
+                android.view.SurfaceControl::class.java,
+                android.view.SurfaceControl::class.java,
+            )
+            val setAlpha = txClass.getMethod(
+                "setAlpha",
+                android.view.SurfaceControl::class.java,
+                Float::class.javaPrimitiveType,
+            )
+            val show = txClass.getMethod("show", android.view.SurfaceControl::class.java)
+            val setVis = txClass.getMethod(
+                "setVisibility",
+                android.view.SurfaceControl::class.java,
+                Boolean::class.javaPrimitiveType,
+            )
+            for (nm in newMounts) {
+                val leash = resolvedLeashes[nm.locked] ?: continue
+                val alpha = when {
+                    desktopOnlyShared -> deskOnlyAlpha.takeIf { it >= 0f }
+                        ?: if (showingDesktop) 1f else 0f
+                    nm.locked -> if (musicYielded || lockHiddenForDesktop) 0f else currentAlpha
+                    else -> 1f
+                }
+                reparent.invoke(tx, nm.sc, leash)
+                setAlpha.invoke(tx, nm.sc, alpha)
+                show.invoke(tx, nm.sc)
+            }
+            for (om in oldMounts) {
+                if (om.sc.isValid) {
+                    setVis.invoke(tx, om.sc, false)
+                    reparent.invoke(tx, om.sc, null)
+                }
+            }
+            wallpaperLayers.mount(tx as android.view.SurfaceControl.Transaction)
+
+            // 清理旧 EGLSurface / Surface / SurfaceControl 句柄。
+            for (om in oldMounts) {
+                om.eglSurface?.let { es ->
+                    if (es != EGL14.EGL_NO_SURFACE) runCatching { EGL14.eglDestroySurface(d, es) }
+                }
+                om.eglSurface = null
+                runCatching { om.surface.release() }
+            }
+            wallpaperLayers.discard(oldMounts.map { it.sc })
+
+            HookRuntime.log(
+                "RASTER 画布随旋转重建完成：${oldW}×$oldH → ${newW}×$newH（mounts=${newMounts.size}，rot=$displayRot）",
+            )
+        } catch (t: Throwable) {
+            HookRuntime.log("RASTER 旋转重建失败（${oldW}×$oldH → ${newW}×$newH）：${t.javaClass.simpleName}: ${t.message}")
+            // 回滚到旧 mounts，避免丢层
+            screenW = oldW
+            screenH = oldH
+            mounts.clear()
+            mounts.addAll(oldMounts)
+            oldMounts.firstOrNull()?.eglSurface?.let { es ->
+                runCatching { EGL14.eglMakeCurrent(d, es, es, c) }
+            }
+            for (nm in newMounts) {
+                nm.eglSurface?.let { es ->
+                    if (es != EGL14.EGL_NO_SURFACE) runCatching { EGL14.eglDestroySurface(d, es) }
+                }
+                runCatching { nm.surface.release() }
+            }
+            if (newMounts.isNotEmpty()) wallpaperLayers.discard(newMounts.map { it.sc })
+            scheduleResizeRetry()
+        }
+    }
+
+    private fun queryLeashesForResize(): Map<Boolean, Any?> {
+        val wmgClass = Class.forName("android.view.WindowManagerGlobal", false, javaClass.classLoader)
+        val inst = wmgClass.getMethod("getInstance").invoke(null)
+        val gw = wmgClass.getMethod(
+            "getWallpaperByShowWhenLocked",
+            Int::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType,
+        )
+        fun leashOf(locked: Boolean): Any? {
+            val token = runCatching { gw.invoke(inst, 0, locked) }.getOrNull() ?: return null
+            return runCatching { token.javaClass.getMethod("getLeash").invoke(token) }.getOrNull()
+        }
+        return mapOf(true to leashOf(true), false to leashOf(false))
+    }
+
+    private fun scheduleResizeRetry() {
+        val h = handler ?: return
+        resizeRetryRun?.let { h.removeCallbacks(it) }
+        val r = Runnable { checkDisplaySizeChange() }
+        resizeRetryRun = r
+        h.postDelayed(r, 150L)
     }
 
     /** GL 线程里处理一帧陀螺。 */

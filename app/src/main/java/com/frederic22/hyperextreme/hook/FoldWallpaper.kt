@@ -46,8 +46,18 @@ internal object FoldWallpaper {
         "com.miui.miwallpaper.container.openGL.DesktopAnimImageWallpaperRenderer"
     private const val CLS_KEYGUARD =
         "com.miui.miwallpaper.container.openGL.KeyguardAnimImageWallpaperRenderer"
+    private const val CLS_ANIM_RENDERER =
+        "com.miui.miwallpaper.opengl.AnimImageWallpaperRenderer"
+    private const val CLS_ANIMATOR_PROGRAM =
+        "com.miui.miwallpaper.opengl.ordinary.AnimatorProgram"
+    private const val CLS_ANIM_GL_PROGRAM =
+        "com.miui.miwallpaper.opengl.ordinary.AnimImageGLProgram"
+    private const val CLS_RENDERER_CALLBACK =
+        "com.miui.miwallpaper.opengl.AnimImageWallpaperRenderer\$CallBack"
 
-    private const val METHOD = "getBitmap"
+    private const val METHOD_GET_BITMAP = "getBitmap"
+    private const val METHOD_GET_ANIMATOR = "getAnimatorProgram"
+    private const val METHOD_UPDATE_MASK = "updateMaskLayerStatus"
 
     /** 进程内只记一次的日志位（避免渲染期高频刷屏）。 */
     private val logged = ConcurrentHashMap<String, Boolean>()
@@ -55,15 +65,16 @@ internal object FoldWallpaper {
     /** 装 hook；返回是否至少挂上一条。失败不抛 —— 由调用方的 guard 兜底。 */
     fun install(module: XposedModule, loader: ClassLoader): Boolean {
         var ok = 0
+        var effectOk = 0
         for ((cls, kind) in listOf(CLS_DESKTOP to "home", CLS_KEYGUARD to "lock")) {
             val clazz = runCatching { Class.forName(cls, false, loader) }.getOrNull()
             if (clazz == null) {
                 HookRuntime.log("FOLD 未找到 $cls（miwallpaper 版本变了？）")
                 continue
             }
-            val method = runCatching { clazz.getDeclaredMethod(METHOD) }.getOrNull()
+            val method = runCatching { clazz.getDeclaredMethod(METHOD_GET_BITMAP) }.getOrNull()
             if (method == null) {
-                HookRuntime.log("FOLD 无方法 $cls.$METHOD()")
+                HookRuntime.log("FOLD 无方法 $cls.$METHOD_GET_BITMAP()")
                 continue
             }
             runCatching {
@@ -72,12 +83,119 @@ internal object FoldWallpaper {
                         replaceOrProceed(chain, kind)
                 })
                 ok++
-            }.onFailure { HookRuntime.log("FOLD 挂 $cls.$METHOD 失败：$it") }
+            }.onFailure { HookRuntime.log("FOLD 挂 $cls.$METHOD_GET_BITMAP 失败：$it") }
+
+            // 抑制系统额外的桌面/锁屏效果（如 BlurGlass 76px 模糊、景深/磨砂/水波等）：
+            // 上划回桌面时 Launcher PassBlur 采样底层 Wallpaper BBQ wrapper，
+            // 若底层仍跑系统效果着色器，就会和 HEF 效果层（如清晰 Alive 桌面）明显跳变。
+            val animMethod = runCatching {
+                clazz.getDeclaredMethod(METHOD_GET_ANIMATOR, Context::class.java)
+            }.getOrNull()
+            if (animMethod != null) {
+                runCatching {
+                    module.hook(animMethod).intercept(object : XposedInterface.Hooker {
+                        override fun intercept(chain: XposedInterface.Chain): Any? =
+                            plainAnimatorOrProceed(chain, loader, kind)
+                    })
+                    effectOk++
+                }.onFailure { HookRuntime.log("FOLD 挂 $cls.$METHOD_GET_ANIMATOR 失败：$it") }
+            }
         }
+        // 抑制系统对底层壁纸的深色/亮图压暗（updateMaskLayerStatus），避免深色模式下
+        // Wallpaper BBQ wrapper 比 HEF GL 叠加层更暗导致上划回桌面闪烁。
+        val maskOk = hookMaskLayerStatus(module, loader)
         if (ok > 0) {
-            HookRuntime.log("FOLD 折叠屏四壁纸 hook 已装（$ok 条）")
+            HookRuntime.log(
+                "FOLD 折叠屏四壁纸 hook 已装（getBitmap=$ok，纯净着色器=$effectOk，遮罩压暗抑制=$maskOk）",
+            )
         }
         return ok > 0
+    }
+
+    private fun hookMaskLayerStatus(module: XposedModule, loader: ClassLoader): Boolean {
+        val base = runCatching { Class.forName(CLS_ANIM_RENDERER, false, loader) }.getOrNull()
+            ?: return false
+        val method = runCatching {
+            base.getDeclaredMethod(
+                METHOD_UPDATE_MASK,
+                Boolean::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+            )
+        }.getOrNull() ?: return false
+        return runCatching {
+            module.hook(method).intercept(object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    val target = chain.getThisObject() ?: return chain.proceed()
+                    val kind = when (target.javaClass.name) {
+                        CLS_DESKTOP -> "home"
+                        CLS_KEYGUARD -> "lock"
+                        else -> return chain.proceed()
+                    }
+                    if (!enabled() || conflictActive()) return chain.proceed()
+                    val file = wallpaperFile(target, null, kind)
+                    if (file == null || !file.isFile) return chain.proceed()
+                    logOnce("mask-off:$kind", "FOLD 抑制系统壁纸压暗/深色调暗（$kind）")
+                    return chain.proceed(arrayOf<Any?>(false, false))
+                }
+            })
+            true
+        }.onFailure {
+            HookRuntime.log("FOLD 挂 $CLS_ANIM_RENDERER.$METHOD_UPDATE_MASK 失败：$it")
+        }.getOrDefault(false)
+    }
+
+    private fun plainAnimatorOrProceed(
+        chain: XposedInterface.Chain,
+        loader: ClassLoader,
+        kind: String,
+    ): Any? {
+        try {
+            if (!enabled() || conflictActive()) return chain.proceed()
+            val target = chain.getThisObject()
+            val context = (chain.getArgs().firstOrNull() as? Context)
+                ?: findContext(target)
+                ?: return chain.proceed()
+            val file = wallpaperFile(target, context, kind)
+            if (file == null || !file.isFile) {
+                return chain.proceed()
+            }
+            val animCls = Class.forName(CLS_ANIMATOR_PROGRAM, false, loader)
+            val glCls = Class.forName(CLS_ANIM_GL_PROGRAM, false, loader)
+            val existing = findFieldValue(target, "mAnimator")
+            if (existing != null &&
+                existing.javaClass == animCls &&
+                findFieldValue(existing, "mProgram")?.javaClass == glCls &&
+                !isTurnOnBlur(existing)
+            ) {
+                logOnce("plain-reuse:$kind", "FOLD 复用纯净 AnimatorProgram（$kind）")
+                return existing
+            }
+            if (existing != null) {
+                runCatching { existing.javaClass.getMethod("disposeTexture").invoke(existing) }
+                runCatching { existing.javaClass.getMethod("resetGlassAnim").invoke(existing) }
+            }
+            val glProgram = glCls.getConstructor(Context::class.java).newInstance(context)
+            val program = animCls.getConstructor(glCls).newInstance(glProgram)
+            runCatching {
+                animCls.getMethod("setIsTurnOnBlur", Boolean::class.javaPrimitiveType)
+                    .invoke(program, false)
+            }
+            val callback = findFieldValue(target, "mCallback")
+            if (callback != null) {
+                runCatching {
+                    val cbCls = Class.forName(CLS_RENDERER_CALLBACK, false, loader)
+                    animCls.getMethod("setCallBack", cbCls).invoke(program, callback)
+                }
+            }
+            logOnce(
+                "plain-new:$kind",
+                "FOLD 改用纯净 AnimatorProgram，抑制系统壁纸模糊/特效（$kind，prev=${existing?.javaClass?.simpleName}）",
+            )
+            return program
+        } catch (t: Throwable) {
+            HookRuntime.log("FOLD getAnimatorProgram 异常，回退原生（$kind）：$t")
+            return chain.proceed()
+        }
     }
 
     private fun replaceOrProceed(chain: XposedInterface.Chain, kind: String): Any? {
@@ -91,12 +209,13 @@ internal object FoldWallpaper {
                 return chain.proceed()
             }
             val target = chain.getThisObject()
-            val width = surfaceWidth(target)
-            if (width <= 0) {
-                logOnce("no-width", "FOLD 拿不到 surface 宽度，放行（$kind）")
+            val (width, height) = surfaceDimensions(target, null)
+            val shortSide = minOf(width, height)
+            if (shortSide <= 0) {
+                logOnce("no-width", "FOLD 拿不到 surface 尺寸，放行（$kind）")
                 return chain.proceed()
             }
-            val outer = width < OUTER_WIDTH_LIMIT
+            val outer = shortSide < OUTER_WIDTH_LIMIT
             val file = File(IMAGE_DIR, "wallpaper4_${if (outer) "outer_" else "inner_"}$kind.jpg")
             val bitmap = BitmapFactory.decodeFile(file.absolutePath)
             if (bitmap == null) {
@@ -104,14 +223,22 @@ internal object FoldWallpaper {
                 return chain.proceed()
             }
             logOnce(
-                "ok:$kind",
-                "FOLD 使用 ${file.name} ${bitmap.width}x${bitmap.height}（width=$width outer=$outer）",
+                "ok:$kind:$outer",
+                "FOLD 使用 ${file.name} ${bitmap.width}x${bitmap.height}（surface=${width}x$height outer=$outer）",
             )
             return bitmap
         } catch (t: Throwable) {
             HookRuntime.log("FOLD hook 异常，回退原生（$kind）：$t")
             return chain.proceed()
         }
+    }
+
+    private fun wallpaperFile(target: Any?, contextFallback: Context?, kind: String): File? {
+        val (w, h) = surfaceDimensions(target, contextFallback)
+        val shortSide = minOf(w, h)
+        if (shortSide <= 0) return null
+        val outer = shortSide < OUTER_WIDTH_LIMIT
+        return File(IMAGE_DIR, "wallpaper4_${if (outer) "outer_" else "inner_"}$kind.jpg")
     }
 
     private fun enabled(): Boolean {
@@ -208,12 +335,33 @@ internal object FoldWallpaper {
         if (logged.putIfAbsent(key, true) == null) HookRuntime.log(message)
     }
 
-    /** 渲染 surface 宽度：优先 mSurfaceSize，拿不到再回落 mContext 的 DisplayMetrics。 */
-    private fun surfaceWidth(target: Any?): Int {
-        findSurfaceSize(target)?.width()?.takeIf { it > 0 }?.let { return it }
-        val metrics = findContext(target)?.resources?.displayMetrics ?: return 0
-        return metrics.widthPixels
+    /** 渲染 surface 宽高：优先 mSurfaceSize，拿不到再回落 mContext / 传入 Context 的 DisplayMetrics。 */
+    private fun surfaceDimensions(target: Any?, contextFallback: Context?): Pair<Int, Int> {
+        findSurfaceSize(target)?.takeIf { it.width() > 0 && it.height() > 0 }
+            ?.let { return it.width() to it.height() }
+        val ctx = findContext(target) ?: contextFallback ?: return 0 to 0
+        val dm = ctx.resources?.displayMetrics ?: return 0 to 0
+        return dm.widthPixels to dm.heightPixels
     }
+
+    /** 沿父类链读指定字段值。 */
+    private fun findFieldValue(target: Any?, name: String): Any? {
+        var clazz: Class<*>? = target?.javaClass ?: return null
+        while (clazz != null) {
+            val found = runCatching {
+                val field = clazz.getDeclaredField(name)
+                field.isAccessible = true
+                field.get(target)
+            }
+            if (found.isSuccess) return found.getOrNull()
+            clazz = clazz.superclass
+        }
+        return null
+    }
+
+    private fun isTurnOnBlur(animator: Any): Boolean = runCatching {
+        animator.javaClass.getMethod("getIsTurnOnBlur").invoke(animator) == true
+    }.getOrDefault(false)
 
     /** 沿父类链找 `mContext`（与上游 WallpaperProbe 同思路，不猜混淆名之外的结构）。 */
     private fun findContext(target: Any?): Context? {

@@ -1483,9 +1483,9 @@ internal object SpatialRenderer {
                 if (cropVals == null) "（属性缺失，按不裁剪处理）" else "",
         )
 
-        val dm = HookRuntime.displayMetrics()
-        screenW = dm.widthPixels
-        screenH = dm.heightPixels
+        val screenSize = HookRuntime.wallpaperScreenSize()
+        screenW = screenSize.width
+        screenH = screenSize.height
 
         // 一、EGL 基础 + 每个挂载目标一份 SC / Surface / 画布
         //
@@ -1631,97 +1631,8 @@ internal object SpatialRenderer {
         lastDrawnYaw = yaw
         lastDrawnPitch = pitch
 
-        // 四、挂到壁纸 leash（每个目标挂自己那条；探针结论见本文件顶部 `Mount` 的 KDoc）
-        //
-        // **逐条容错**（2026-10-29）：单条挂不上不许拖垮整体。
-        // 起因是真机实测「锁屏与桌面用同一张壁纸」时 `(0,false)` 返回 **null**
-        // —— 那种组合下系统只建一条 WallpaperWindowToken（锁屏那条），桌面复用它。
-        // 原来的写法直接 `error(...)`，而 `apply()` 在循环之后 ⇒ **整批回滚**，
-        // 表现为「全局/桌面档完全不生效（连锁屏都没有）」。
-        val wmgClass = Class.forName("android.view.WindowManagerGlobal", false, javaClass.classLoader)
-        val inst = wmgClass.getMethod("getInstance").invoke(null)
-        val gw = wmgClass.getMethod(
-            "getWallpaperByShowWhenLocked",
-            Int::class.javaPrimitiveType,
-            Boolean::class.javaPrimitiveType,
-        )
-        val txClass = Class.forName("android.view.SurfaceControl\$Transaction", false, javaClass.classLoader)
-        val tx = txClass.getConstructor().newInstance()
-        val reparent = txClass.getMethod(
-            "reparent", android.view.SurfaceControl::class.java, android.view.SurfaceControl::class.java,
-        )
-        val show = txClass.getMethod("show", android.view.SurfaceControl::class.java)
-        // ⚠️ **挂载时不设 alpha**（v1.22.100 回退 v1.22.97 的「先全透再淡入」）：
-        // 那套淡入只对 `lockScs` 生效，桌面份（`locked=false`）设成 0 之后再没人抬
-        // ⇒ 全局 / 桌面档在桌面上永远是空的。新建 SC 默认 alpha=1，正是 v1.22.95 的行为。
-
-        /** 某条 leash（拿不到就 null，**不抛**）。 */
-        fun leashOf(locked: Boolean): Any? {
-            val token = runCatching { gw.invoke(inst, 0, locked) }.getOrNull() ?: return null
-            return runCatching { token.javaClass.getMethod("getLeash").invoke(token) }.getOrNull()
-        }
-
-        val leashLock = leashOf(true)
-        // 仅桌面档 + 共用 leash：只有桌面一份，**不能丢**（2026-11-05 问题一）。
-        val hasLockMount = mounts.any { it.locked }
-        var fallbackToLock = false
-        val mounted = ArrayList<Mount>(mounts.size)
-        for (m in mounts) {
-            var leash = leashOf(m.locked)
-            if (leash == null && !m.locked && leashLock != null) {
-                // 同一张壁纸：桌面没有独立 leash，系统让桌面复用锁屏那条。
-                sharedLeash = true
-                if (hasLockMount) {
-                    // 还有锁屏份：不能再挂一份上去（两份完全重叠，被遮住的那份 swap 会阻塞）。
-                    fallbackToLock = true
-                    HookRuntime.log(
-                        "SPATIAL 共用 leash：桌面 token 不存在 → 只保留锁屏那一份" +
-                            "（两份挂同一 leash 会互相遮挡并阻塞 swap）",
-                    )
-                    continue
-                }
-                // 仅桌面档：没有第二份可保留 ⇒ 挂到唯一这条 leash 上，锁屏时再隐掉。
-                desktopOnlyShared = true
-                leash = leashLock
-                HookRuntime.log("SPATIAL 共用 leash：仅桌面档 → 保留桌面份并挂到唯一 leash")
-            }
-            if (leash == null) {
-                HookRuntime.log("SPATIAL 挂载跳过：showWhenLocked=${m.locked} 既没有 token 也没有可回退的 leash")
-                continue
-            }
-            val hash = Integer.toHexString(System.identityHashCode(leash))
-            runCatching {
-                reparent.invoke(tx, m.sc, leash)
-                show.invoke(tx, m.sc)
-                m.leash = leash as? android.view.SurfaceControl
-                mounted.add(m)
-                HookRuntime.log("SPATIAL 挂载：scope=$scope showWhenLocked=${m.locked} leash=@$hash")
-            }.onFailure {
-                HookRuntime.log(
-                    "SPATIAL 挂载失败：showWhenLocked=${m.locked} ${it.javaClass.simpleName}: ${it.message}",
-                )
-            }
-        }
-        wallpaperLayers.mount(tx as android.view.SurfaceControl.Transaction)
-
-        // 没挂上的 mount 直接销毁，并从列表里摘掉（否则渲染/清理会引用未挂载的 SC）
-        if (mounted.size != mounts.size) {
-            val drop = mounts.filter { it !in mounted }
-            HookRuntime.log("SPATIAL 挂载结果：成功 ${mounted.size}/${mounts.size}，丢弃 ${drop.size} 个")
-            wallpaperLayers.discard(drop.map { it.sc })
-            runCatching {
-                for (m in drop) {
-                    runCatching { m.surface.release() }
-                    m.eglSurface?.let { es ->
-                        display?.let { d -> runCatching { EGL14.eglDestroySurface(d, es) } }
-                    }
-                    m.eglSurface = null
-                }
-            }
-            mounts.clear()
-            mounts.addAll(mounted)
-        }
-        check(mounts.isNotEmpty()) { "全部目标挂载失败（scope=$scope）" }
+        // 四、挂到壁纸 leash（带重试 + 防止半就绪丢层，2026-12-14）
+        val fallbackToLock = attachToLeashWithRetry(ctx, scope)
         if (desktopOnlyShared) {
             HookRuntime.log(
                 "SPATIAL 仅桌面档：挂到共用 leash 后按锁屏态设 alpha" +
@@ -1796,6 +1707,143 @@ internal object SpatialRenderer {
         // 走「旧链」把 `keyguard_foreground_layer` 压成 INVISIBLE / 摘掉系统主体；
         // 这里不补一刀，景深就一直不回来（用户：「三者恢复时我们的景深都没恢复」）。
         runCatching { SpatialForegroundHider.refresh() }
+    }
+
+    /** 把挂载目标 reparent 到系统壁纸 leash；双壁纸或锁屏 leash 未就绪时抛异常等待重试（2026-12-14）。 */
+    private fun attachToLeash(
+        ctx: Context,
+        scope: Int,
+        allowSharedFallback: Boolean = false,
+        finalAttempt: Boolean = false,
+    ): Boolean {
+        val wmgClass = Class.forName("android.view.WindowManagerGlobal", false, javaClass.classLoader)
+        val inst = wmgClass.getMethod("getInstance").invoke(null)
+        val gw = wmgClass.getMethod(
+            "getWallpaperByShowWhenLocked",
+            Int::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType,
+        )
+        val txClass = Class.forName("android.view.SurfaceControl\$Transaction", false, javaClass.classLoader)
+        val tx = txClass.getConstructor().newInstance()
+        val reparent = txClass.getMethod(
+            "reparent", android.view.SurfaceControl::class.java, android.view.SurfaceControl::class.java,
+        )
+        val show = txClass.getMethod("show", android.view.SurfaceControl::class.java)
+
+        fun leashOf(locked: Boolean): Any? {
+            val token = runCatching { gw.invoke(inst, 0, locked) }.getOrNull() ?: return null
+            return runCatching { token.javaClass.getMethod("getLeash").invoke(token) }.getOrNull()
+        }
+
+        val leashLock = leashOf(true)
+        val leashDesk = leashOf(false)
+        val hasLockMount = mounts.any { it.locked }
+        val hasDeskMount = mounts.any { !it.locked }
+        val separateLock = WallpaperLeash.hasSeparateLockWallpaper(ctx)
+        if (hasLockMount && leashLock == null && !finalAttempt) {
+            throw IllegalStateException("锁屏壁纸 leash 尚未就绪（桌面 leash=${leashDesk != null}）")
+        }
+        if (hasDeskMount && leashDesk == null) {
+            if (leashLock == null) {
+                throw IllegalStateException("锁屏与桌面壁纸 leash 均未就绪")
+            }
+            if (separateLock == true && !finalAttempt) {
+                throw IllegalStateException("桌面壁纸 leash 尚未就绪（双壁纸模式）")
+            }
+            if (separateLock == null && !allowSharedFallback && !finalAttempt) {
+                throw IllegalStateException("桌面壁纸 leash 暂未就绪，等待确认共用状态")
+            }
+        }
+
+        sharedLeash = false
+        desktopOnlyShared = false
+        var fallbackToLock = false
+        val mounted = ArrayList<Mount>(mounts.size)
+        for (m in mounts) {
+            var leash = if (m.locked) leashLock else leashDesk
+            if (leash == null && !m.locked && leashLock != null) {
+                sharedLeash = true
+                if (hasLockMount) {
+                    fallbackToLock = true
+                    HookRuntime.log(
+                        "SPATIAL 共用 leash：桌面 token 不存在 → 只保留锁屏那一份" +
+                            "（两份挂同一 leash 会互相遮挡并阻塞 swap）",
+                    )
+                    continue
+                }
+                desktopOnlyShared = true
+                leash = leashLock
+                HookRuntime.log("SPATIAL 共用 leash：仅桌面档 → 保留桌面份并挂到唯一 leash")
+            }
+            if (leash == null) {
+                HookRuntime.log("SPATIAL 挂载跳过：showWhenLocked=${m.locked} 既没有 token 也没有可回退的 leash")
+                continue
+            }
+            val hash = Integer.toHexString(System.identityHashCode(leash))
+            runCatching {
+                reparent.invoke(tx, m.sc, leash)
+                show.invoke(tx, m.sc)
+                m.leash = leash as? android.view.SurfaceControl
+                mounted.add(m)
+                HookRuntime.log("SPATIAL 挂载：scope=$scope showWhenLocked=${m.locked} leash=@$hash")
+            }.onFailure {
+                HookRuntime.log(
+                    "SPATIAL 挂载失败：showWhenLocked=${m.locked} ${it.javaClass.simpleName}: ${it.message}",
+                )
+            }
+        }
+        wallpaperLayers.mount(tx as android.view.SurfaceControl.Transaction)
+
+        if (mounted.size != mounts.size && mounted.isNotEmpty()) {
+            val drop = mounts.filter { it !in mounted }
+            HookRuntime.log("SPATIAL 挂载结果：成功 ${mounted.size}/${mounts.size}，丢弃 ${drop.size} 个")
+            wallpaperLayers.discard(drop.map { it.sc })
+            runCatching {
+                for (m in drop) {
+                    runCatching { m.surface.release() }
+                    m.eglSurface?.let { es ->
+                        display?.let { d -> runCatching { EGL14.eglDestroySurface(d, es) } }
+                    }
+                    m.eglSurface = null
+                }
+            }
+            mounts.clear()
+            mounts.addAll(mounted)
+        }
+        check(mounted.isNotEmpty()) { "全部目标挂载失败（scope=$scope）" }
+        return fallbackToLock
+    }
+
+    private fun attachToLeashWithRetry(ctx: Context, scope: Int): Boolean {
+        var attempt = 0
+        while (true) {
+            try {
+                val res = attachToLeash(
+                    ctx,
+                    scope,
+                    allowSharedFallback = attempt >= 4,
+                    finalAttempt = attempt >= 23,
+                )
+                if (attempt > 0) HookRuntime.log("SPATIAL 挂载重试成功（第 ${attempt + 1} 次）")
+                return res
+            } catch (e: IllegalStateException) {
+                if (!wallpaperLayers.acceptingLayers) throw e
+                attempt++
+                if (attempt >= 24) {
+                    HookRuntime.log("SPATIAL 挂载重试耗尽（24 次），判启动失败：${e.message}")
+                    throw e
+                }
+                if (attempt == 1 || attempt % 4 == 0) {
+                    HookRuntime.log("SPATIAL 壁纸层未就绪（$attempt/24），250ms 后重试：${e.message}")
+                }
+                try {
+                    Thread.sleep(250L)
+                } catch (ie: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw e
+                }
+            }
+        }
     }
 
     /**

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Bundle
 import android.os.SystemClock
 import com.frederic22.hyperextreme.data.AliveFlag
+import com.frederic22.hyperextreme.data.FoldFlag
 import com.frederic22.hyperextreme.data.HookWallpaperControl.Chain
 import com.frederic22.hyperextreme.data.MaskProvider
 import com.frederic22.hyperextreme.data.RasterFlag
@@ -80,6 +81,16 @@ internal object WallpaperProcWatch {
                 try {
                     Thread.sleep(TICK_MS)
                     val pid = HookRuntime.systemProperty(PROP_PID).trim().toIntOrNull() ?: 0
+                    // 折叠四壁纸模式下，壁纸进程重启由 FoldEffectRouter 负责等待沉降并重挂，
+                    // 不能误判为独立链失效而触发 METHOD_WALLPAPER_RESTART 自动关闭（2026-12-14）。
+                    val foldMulti = HookRuntime.systemProperty(FoldFlag.PROP_ACTIVE).trim() == "1" &&
+                        HookRuntime.systemProperty(FoldFlag.PROP_MULTI).trim() == "1"
+                    if (foldMulti) {
+                        baseline = pid
+                        desktopCheckedAt = 0L
+                        reportedGenerations = null
+                        continue
+                    }
                     val active = activeChains()
                     // 空闲期不做判断，只把基线拉到最新 —— 否则"开机/换壁纸/手动重启"都会误报
                     if (active.isEmpty()) {

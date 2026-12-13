@@ -1,6 +1,10 @@
 package com.frederic22.hyperextreme.hook
 
+// MODIFIED(2026-12-14, 0xav10086): 折叠屏四壁纸生效（FoldFlag.PROP_ACTIVE）时同样关闭系统壁纸 leash zoom-out，
+// 避免 FOLD_VIDEO / 静态折叠壁纸及上划回桌面时底层壁纸与效果层缩放不一致。
+
 import com.frederic22.hyperextreme.data.AliveFlag
+import com.frederic22.hyperextreme.data.FoldFlag
 import com.frederic22.hyperextreme.data.RasterFlag
 import com.frederic22.hyperextreme.data.SpatialFlag
 import io.github.libxposed.api.XposedInterface
@@ -77,7 +81,10 @@ internal object WallpaperZoomOff {
      * 缓存反而容易读到旧值。三条链互斥，最多三次 `getprop`。
      */
     private fun anyChainActive(): Boolean =
-        on(SpatialFlag.PROP_ACTIVE) || on(RasterFlag.PROP_ACTIVE) || on(AliveFlag.PROP_ACTIVE)
+        on(SpatialFlag.PROP_ACTIVE) ||
+            on(RasterFlag.PROP_ACTIVE) ||
+            on(AliveFlag.PROP_ACTIVE) ||
+            on(FoldFlag.PROP_ACTIVE)
 
     private fun on(key: String) = HookRuntime.systemProperty(key).trim() == "1"
 }

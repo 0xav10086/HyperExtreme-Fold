@@ -498,12 +498,12 @@ object FoldControl {
         val normalized = normalizeAlivePairs(ctx, states)
         val files = normalized.mapNotNull { (slot, state) ->
             val static = state.renderedPath?.let { File(it) }?.takeIf { it.isFile }
-            // 纯效果槽位没有静态图：生成一张效果封面写进 wallpaper4 契约，
-            // 锁屏↔桌面 stop/start 的空档至少还是 HEF 画面，不会露出旧系统壁纸。
-            val file = static ?: if (state.effect != FoldSlotEffect.NONE) {
-                FoldFallback.ensure(ctx, slot, state)
-            } else {
-                null
+            // 效果槽位（非静态/非视差）优先用当前效果的封面兜底，避免旧静态图覆盖新配置；
+            // 视差使用本槽静态图作为背景，静态槽位直接使用静态图（2026-12-14）。
+            val file = when (state.effect) {
+                FoldSlotEffect.NONE -> static
+                FoldSlotEffect.PARALLAX -> static ?: FoldFallback.ensure(ctx, slot, state)
+                else -> FoldFallback.ensure(ctx, slot, state) ?: static
             } ?: return@mapNotNull null
             slot to file
         }
@@ -586,14 +586,29 @@ object FoldControl {
             }
             appendLine("chown system:system \"\$DST\"/wallpaper4_*.jpg 2>/dev/null || true")
             appendLine("chmod 644 \"\$DST\"/wallpaper4_*.jpg 2>/dev/null || true")
-            // 重启壁纸进程前先撤掉旧效果：路由线程看到 multi=0 会停止当前链，
-            // 避免旧层挂到即将销毁的 leash 上。
+            // 重启壁纸进程前先撤掉旧效果并清掉普通视差属性：
+            // 1. 路由线程看到 multi=0 会停止当前链，避免旧层挂到即将销毁的 leash 上；
+            // 2. parallax_cover 必须在 force-stop 前同步清零，否则 FoldWallpaper 在 miwallpaper
+            //    启动瞬间可能误判冲突而回退系统壁纸（2026-12-14）。
+            appendLine("OLD_WP_PID=\$(getprop debug.hyperextreme.wp_pid 2>/dev/null || true)")
             appendLine("setprop ${FoldFlag.PROP_MULTI} 0")
+            appendLine("setprop ${ParallaxCoverFlag.PROP} 0")
             appendLine("setprop ${RasterFlag.PROP_ACTIVE} 0")
             appendLine("setprop ${SpatialFlag.PROP_ACTIVE} 0")
             appendLine("setprop ${AliveFlag.PROP_ACTIVE} 0")
             appendLine("setprop ${FoldFlag.PROP_ACTIVE} 1")
             appendLine("am force-stop com.miui.miwallpaper 2>/dev/null || true")
+            // 等新 miwallpaper 进程拉起并沉降（约 1s），让桌面 ImageWallpaper 与锁屏
+            // MiuiKeyguardPictorialWallpaper 两条 leash 都建好再推 fold_multi=1，
+            // 避免渲染器在半就绪期只挂到桌面而丢掉锁屏（2026-12-14）。
+            appendLine("i=0")
+            appendLine("while [ \"\$i\" -lt 25 ]; do")
+            appendLine("  NEW_WP_PID=\$(getprop debug.hyperextreme.wp_pid 2>/dev/null || true)")
+            appendLine("  if [ -n \"\$NEW_WP_PID\" ] && [ \"\$NEW_WP_PID\" != \"\$OLD_WP_PID\" ]; then break; fi")
+            appendLine("  sleep 0.1")
+            appendLine("  i=\$((i + 1))")
+            appendLine("done")
+            appendLine("sleep 1.0")
             appendLine("echo FOLD_OK")
         }
         // prefs 先置位（失败回滚）；hook 侧以 setprop 为准。
@@ -607,10 +622,8 @@ object FoldControl {
                 IllegalStateException("root 执行失败（${result.exitCode}）：${result.output}"),
             )
         }
-        // 写四槽位规格（root）；路由线程会在下一个 250ms 选择当前可见槽位并启动效果。
+        // 写四槽位规格（root）；此时 miwallpaper 已重启沉降完毕，路由线程立刻按新代次拉起效果。
         WallpaperProc.noteKill()
-        // 折叠模式不使用普通视差的解锁动画抑制属性，清掉避免 FoldWallpaper 误判冲突。
-        ParallaxCoverFlag.push(false)
         FoldSlotFlag.pushAll(ctx, normalized).onFailure {
             return Result.failure(
                 IllegalStateException("效果规格写入失败：${it.message}"),
