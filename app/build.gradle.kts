@@ -3,7 +3,7 @@
 //
 // MODIFIED(2026-12-08, 0xav10086): 本文件基于上游 HyperExtreme（22Frederic）修改。
 //   applicationId 改为 io.github.bemlyav86happy.hyperextreme.fold（fork 独立分发身份）；
-//   versionCode/versionName 当前为 10 / 1.1.3.1（折叠动态：视频预览、内屏分辨率抽帧、关于页 FOLD 标识）；
+//   versionCode/versionName 当前为 11 / 1.1.3.2（折叠动态：旧素材画质标签按实际尺寸回填）；
 //   其余不变。详见仓库根 MODIFICATIONS.md。
 //
 // `java` 在这个脚本里被 Gradle 的 java 插件扩展占用，用别名 import 绕开，
@@ -47,8 +47,8 @@ android {
         applicationId = "io.github.bemlyav86happy.hyperextreme.fold"
         minSdk = 33
         targetSdk = 37
-        versionCode = 10
-        versionName = "1.1.3.1"
+        versionCode = 11
+        versionName = "1.1.3.2"
 
         ndk {
             abiFilters += "arm64-v8a"

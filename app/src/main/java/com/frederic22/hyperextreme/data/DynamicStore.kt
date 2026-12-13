@@ -135,19 +135,31 @@ internal object DynamicStore {
         val kind = DynamicKind.entries.firstOrNull { it.id == o.optString("kind") } ?: return null
         val frames = o.optInt("frames", 0)
         if (frames <= 0) return null
+        val fw = o.optInt("frameWidth", 0)
+        val fh = o.optInt("frameHeight", 0)
+        // 1.1.3 的旧素材没有 `quality` 字段，按实际帧尺寸回填，避免把 960×960 标成「内屏分辨率」。
+        val quality = if (o.has("quality")) {
+            DynamicQuality.of(o.optInt("quality", DynamicQuality.SCREEN.id))
+        } else {
+            when {
+                fw >= 1900 && fh >= 2100 -> DynamicQuality.SCREEN
+                fw >= 1400 || fh >= 1400 -> DynamicQuality.HIGH
+                else -> DynamicQuality.SMOOTH
+            }
+        }
         val item = DynamicItem(
             id = o.optString("id").ifEmpty { dir.name },
             dir = dir,
             kind = kind,
             frameCount = frames,
-            frameWidth = o.optInt("frameWidth", 0),
-            frameHeight = o.optInt("frameHeight", 0),
+            frameWidth = fw,
+            frameHeight = fh,
             angleStart = o.optInt("angleStart", 60),
             angleEnd = o.optInt("angleEnd", 175),
             stiffness = o.optInt("stiffness", STIFFNESS_NORMAL),
             preview = File(dir, PREVIEW).takeIf { it.isFile },
             createdAt = o.optLong("createdAt", dir.name.toLongOrNull() ?: 0L),
-            quality = DynamicQuality.of(o.optInt("quality", DynamicQuality.SCREEN.id)),
+            quality = quality,
         )
         if (!item.usable) return null
         item

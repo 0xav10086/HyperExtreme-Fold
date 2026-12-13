@@ -517,6 +517,15 @@ HyperOS 3 适配：
 4. 渲染器按帧大小动态限制纹理数（大帧 4 张、小帧 6 张），避免内屏分辨率下内存暴涨；
 5. 版本 `1.1.3.1` / versionCode `10`，Tag `10-1.1.3.1`。
 
+### 阶段 24：旧折叠动态素材画质标签修正 1.1.3.2（2026-12-13）
+
+1.1.3 / 1.1.3.1 生成的素材没有 `quality` 字段，读取时默认按「内屏分辨率」显示，
+导致 960×960 的旧素材也被标成最清晰档。
+
+- `DynamicStore.load` 在没有 `quality` 字段时按实际帧尺寸回填：
+  ≥1900×2100 → 内屏分辨率，短边/长边 ≥1400 → 高清，其余 → 流畅；
+- 版本 `1.1.3.2` / versionCode `11`，Tag `11-1.1.3.2`。
+
 未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、`MIT_License.md`、`ui/MaskTabs.kt` 的 `OpenSourceLicenses` 清单、`proguard-rules.pro`、`META-INF/xposed/*`。
 
 
