@@ -20,7 +20,6 @@ import android.util.Log
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -28,6 +27,32 @@ import kotlin.math.roundToInt
 enum class DynamicKind(val id: String) {
     FOLD_VIDEO("fold"),
 }
+
+/**
+ * 抽帧画质（2026-12-13 用户反馈「为什么是 960×960，不能是内屏大小」）。
+ *
+ * 帧统一裁成**内屏比例**（1916:2160），只是分辨率不同：
+ * - [SCREEN] 直接输出内屏像素，最清晰，单帧约 16 MB，快速开合更容易掉帧；
+ * - [HIGH] 短边 1440，清晰度与性能折中；
+ * - [SMOOTH] 短边 960，最省内存，适合快速开合。
+ */
+enum class DynamicQuality(val id: Int, val label: String, val shortSide: Int) {
+    SCREEN(2, "内屏分辨率（最清晰）", 0),
+    HIGH(1, "高清（折中）", 1440),
+    SMOOTH(0, "流畅（省内存）", 960);
+
+    companion object {
+        fun of(id: Int): DynamicQuality = entries.firstOrNull { it.id == id } ?: SCREEN
+    }
+}
+
+/** 源视频信息（导入前预览用）。 */
+internal data class VideoInfo(
+    val durationMs: Long,
+    val displayWidth: Int,
+    val displayHeight: Int,
+    val rotation: Int,
+)
 
 /**
  * 一组动态壁纸素材。
@@ -47,6 +72,7 @@ internal data class DynamicItem(
     val stiffness: Int,
     val preview: File?,
     val createdAt: Long,
+    val quality: DynamicQuality = DynamicQuality.SCREEN,
 ) {
     /** 换素材不改 id：渲染器靠这个版本串判断要不要重载。 */
     val imageVer: String
@@ -72,10 +98,6 @@ internal object DynamicStore {
     private const val META = "meta.json"
     private const val PREVIEW = "preview.jpg"
     private const val META_VERSION = 1
-
-    /** 抽帧目标：短边 960、长边最多 1600（内屏 1916×2160 的约一半）。 */
-    private const val TARGET_SHORT = 960
-    private const val TARGET_LONG = 1600
 
     /** 手感档位（与系统折叠动态壁纸的 stiffness 同一量纲，默认 200）。 */
     const val STIFFNESS_SOFT = 120
@@ -125,6 +147,7 @@ internal object DynamicStore {
             stiffness = o.optInt("stiffness", STIFFNESS_NORMAL),
             preview = File(dir, PREVIEW).takeIf { it.isFile },
             createdAt = o.optLong("createdAt", dir.name.toLongOrNull() ?: 0L),
+            quality = DynamicQuality.of(o.optInt("quality", DynamicQuality.SCREEN.id)),
         )
         if (!item.usable) return null
         item
@@ -134,8 +157,39 @@ internal object DynamicStore {
         runCatching { item.dir.deleteRecursively() }
     }
 
+    /** 读源视频时长 / 显示尺寸 / 旋转（IO 线程；导入前预览用）。 */
+    fun readVideoInfo(ctx: Context, uri: Uri): VideoInfo? = runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(ctx, uri)
+            val duration = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: return null
+            val encW = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                ?.toIntOrNull() ?: return null
+            val encH = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                ?.toIntOrNull() ?: return null
+            val rotation = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                ?.toIntOrNull()?.let { ((it % 360) + 360) % 360 } ?: 0
+            val rotated = rotation == 90 || rotation == 270
+            VideoInfo(
+                durationMs = duration,
+                displayWidth = if (rotated) encH else encW,
+                displayHeight = if (rotated) encW else encH,
+                rotation = rotation,
+            )
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }.getOrNull()
+
     /**
      * 导入视频并抽帧（IO 线程调用）。
+     *
+     * 帧统一裁成内屏比例（1916:2160），[quality] 只决定输出分辨率。
      *
      * @param frameCount 30 / 60 / 120
      * @param trimStart  0..1（视频起点）
@@ -150,6 +204,7 @@ internal object DynamicStore {
         trimStart: Float,
         trimEnd: Float,
         stiffness: Int,
+        quality: DynamicQuality = DynamicQuality.SCREEN,
         angleStart: Int = 60,
         angleEnd: Int = 175,
         onProgress: (Int, Int) -> Unit = { _, _ -> },
@@ -179,17 +234,32 @@ internal object DynamicStore {
             val dispW = if (rotated) encH else encW
             val dispH = if (rotated) encW else encH
 
-            val short = min(dispW, dispH).coerceAtLeast(1)
-            val long = max(dispW, dispH).coerceAtLeast(1)
-            val scale = min(
-                TARGET_SHORT.toFloat() / short,
-                TARGET_LONG.toFloat() / long,
-            ).coerceAtMost(1f)
-            val targetW = (dispW * scale).roundToInt().coerceAtLeast(1)
-            val targetH = (dispH * scale).roundToInt().coerceAtLeast(1)
+            // 输出统一为内屏比例（1916:2160），画质只改分辨率。
+            val targetW: Int
+            val targetH: Int
+            if (quality == DynamicQuality.SCREEN) {
+                targetW = FoldSlot.INNER_LOCK.targetWidth
+                targetH = FoldSlot.INNER_LOCK.targetHeight
+            } else {
+                targetW = quality.shortSide
+                targetH = (targetW * FoldSlot.INNER_LOCK.targetHeight.toFloat() /
+                    FoldSlot.INNER_LOCK.targetWidth).roundToInt().coerceAtLeast(1)
+            }
+            val targetAspect = targetW.toFloat() / targetH
+            val srcAspect = dispW.toFloat() / dispH.coerceAtLeast(1)
+            // 先按 cover 放大到刚好盖住目标，再中心裁切；这样抽出来的帧就是屏幕比例。
+            val reqDispW: Int
+            val reqDispH: Int
+            if (srcAspect > targetAspect) {
+                reqDispH = targetH
+                reqDispW = (targetH * srcAspect).roundToInt().coerceAtLeast(targetW)
+            } else {
+                reqDispW = targetW
+                reqDispH = (targetW / srcAspect).roundToInt().coerceAtLeast(targetH)
+            }
             // MediaMetadataRetriever 按**编码方向**出帧：90/270 时请求尺寸要交换。
-            val reqW = if (rotated) targetH else targetW
-            val reqH = if (rotated) targetW else targetH
+            val reqW = if (rotated) reqDispH else reqDispW
+            val reqH = if (rotated) reqDispW else reqDispH
 
             val startUs = (durationMs * 1000.0 * start).toLong()
             val endUs = (durationMs * 1000.0 * end).toLong()
@@ -211,13 +281,16 @@ internal object DynamicStore {
                     val raw = extractFrame(retriever, t, reqW, reqH)
                         ?: throw IllegalStateException("第 ${i + 1} 帧抽不出来")
                     val rotatedBmp = rotate(raw, rotation)
+                    var cropped: Bitmap? = null
                     try {
+                        cropped = cropCover(rotatedBmp, targetW, targetH)
                         val out = File(framesDir, String.format("f_%03d.jpg", i))
-                        writeJpeg(rotatedBmp, out, 88)
+                        writeJpeg(cropped, out, 88)
                         if (i == frameCount / 2) {
-                            preview = scaleShortSide(rotatedBmp, 540)
+                            preview = scaleShortSide(cropped, 540)
                         }
                     } finally {
+                        if (cropped != null && cropped !== rotatedBmp) cropped.recycle()
                         if (rotatedBmp !== raw) raw.recycle()
                         rotatedBmp.recycle()
                     }
@@ -236,6 +309,7 @@ internal object DynamicStore {
                         put("angleStart", angleStart)
                         put("angleEnd", angleEnd)
                         put("stiffness", stiffness)
+                        put("quality", quality.id)
                         put("trimStart", start.toDouble())
                         put("trimEnd", end.toDouble())
                         put("sourceDurationMs", durationMs)
@@ -284,6 +358,17 @@ internal object DynamicStore {
         val scaledRaw = Bitmap.createScaledBitmap(raw, reqW, reqH, true)
         if (scaledRaw !== raw) raw.recycle()
         return scaledRaw
+    }
+
+    private fun cropCover(src: Bitmap, targetW: Int, targetH: Int): Bitmap {
+        if (src.width == targetW && src.height == targetH) return src
+        if (src.width < targetW || src.height < targetH) {
+            // 理论上 req 尺寸已经 ≥ target；极少数解码器返回偏小帧时兜底放大。
+            return Bitmap.createScaledBitmap(src, targetW, targetH, true)
+        }
+        val x = ((src.width - targetW) / 2).coerceAtLeast(0)
+        val y = ((src.height - targetH) / 2).coerceAtLeast(0)
+        return Bitmap.createBitmap(src, x, y, targetW, targetH)
     }
 
     private fun rotate(bmp: Bitmap, degrees: Int): Bitmap {

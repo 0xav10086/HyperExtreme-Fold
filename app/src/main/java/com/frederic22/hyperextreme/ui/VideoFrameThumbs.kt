@@ -112,7 +112,19 @@ internal class VideoThumbs(ctx: Context, private val uri: Uri) {
      *
      * 缓存命中直接返回同一个 Bitmap 实例 —— 调用方**只读不改**，也不许 recycle。
      */
-    suspend fun frame(timeMs: Long, w: Int, h: Int, priority: Boolean = false): Bitmap? {
+    suspend fun frame(
+        timeMs: Long,
+        w: Int,
+        h: Int,
+        priority: Boolean = false,
+        /**
+         * true = 不按同步帧对齐，解**精确时间**的帧（折叠动态页的拖拽预览用）。
+         *
+         * 网格缩略图必须按同步帧对齐才能快；但预览只有一个画面，且有些视频
+         * 整段只有一个关键帧 —— 对齐后滑块怎么拖都是第一帧（2026-12-13 用户反馈）。
+         */
+        exact: Boolean = false,
+    ): Bitmap? {
         if (w <= 0 || h <= 0) return null
         // 在**调用方线程**就登记（同步、无阻塞）：这样选区外的请求一进来就能看见
         // 「有高优先级在排队」，不至于因为进 IO 的时机差而抢到 permit。
@@ -123,7 +135,7 @@ internal class VideoThumbs(ctx: Context, private val uri: Uri) {
             return withContext(Dispatchers.IO) {
                 // 先对齐到同步帧：同一段 GOP 里的所有格子共用一张图（视觉上也本来就一样），
                 // 解码次数从「格数」降到「同步帧数」，单次解码也从 30 帧降到 1 帧。
-                val src = alignToSync(timeMs.coerceAtLeast(0L))
+                val src = if (exact) timeMs.coerceAtLeast(0L) else alignToSync(timeMs.coerceAtLeast(0L))
                 val key = keyOf(src, h)
                 cache.get(key)?.let { return@withContext it }
                 if (!priority) {
@@ -147,7 +159,8 @@ internal class VideoThumbs(ctx: Context, private val uri: Uri) {
                     val bmp = runCatching {
                         ret.getScaledFrameAtTime(
                             src * 1000L,
-                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            if (exact) MediaMetadataRetriever.OPTION_CLOSEST
+                            else MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
                             w,
                             h,
                         )

@@ -2080,6 +2080,16 @@ internal fun AboutTab(
                         contentBlendMode = ComposeBlendMode.DstIn,
                     ),
             )
+            // 大标题是上游的「HyperExtreme」字标；本 fork 在下面补一个 FOLD 标识，
+            // 避免关于页只显示上游名字（2026-12-13 用户反馈）。
+            Text(
+                text = "FOLD",
+                color = MiuixTheme.colorScheme.primary,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 8.sp,
+                modifier = Modifier.padding(top = 2.dp),
+            )
             Text(
                 text = appVersionLabel(context),
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,

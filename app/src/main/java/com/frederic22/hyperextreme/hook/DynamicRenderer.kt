@@ -50,7 +50,7 @@ internal object DynamicRenderer {
     private const val TAG = "DYN"
     private const val AUTHORITY = "io.github.bemlyav86happy.hyperextreme.fold.provider"
     private const val HINGE_SENSOR_TYPE = 36
-    private const val MAX_TEXTURES = 6
+    private const val MAX_TEXTURES_SMALL = 6
 
     private fun log(msg: String) = HookRuntime.log("$TAG $msg")
 
@@ -151,6 +151,7 @@ internal object DynamicRenderer {
     private var meta: Meta? = null
     private var frameW = 0
     private var frameH = 0
+    private var maxTextures = MAX_TEXTURES_SMALL
     private var screenW = 0
     private var screenH = 0
     private var cropX = 1f
@@ -298,6 +299,12 @@ internal object DynamicRenderer {
         val fm = readFrameSize(ctx, key)
         frameW = fm.first
         frameH = fm.second
+        // 内屏分辨率帧单张约 16 MB，纹理预算不能按小图算：大帧只留 4 张，避免 SystemUI 内存暴涨。
+        maxTextures = when {
+            frameW * frameH > 2_500_000 -> 4
+            frameW * frameH > 1_300_000 -> 5
+            else -> MAX_TEXTURES_SMALL
+        }
         val screenAspect = screenW.toFloat() / screenH
         val frameAspect = if (frameW > 0 && frameH > 0) frameW.toFloat() / frameH else screenAspect
         cropX = if (frameAspect > screenAspect) screenAspect / frameAspect else 1f
@@ -621,12 +628,12 @@ internal object DynamicRenderer {
     }
 
     private fun evictTextures(current: Int) {
-        if (textures.size <= MAX_TEXTURES) return
+        if (textures.size <= maxTextures) return
         val candidates = textures.keys
             .filter { it != current && it != current + 1 && it != current - 1 }
             .sortedByDescending { abs(it - current) }
         for (idx in candidates) {
-            if (textures.size <= MAX_TEXTURES) break
+            if (textures.size <= maxTextures) break
             val tex = textures.remove(idx) ?: continue
             runCatching { GLES20.glDeleteTextures(1, intArrayOf(tex), 0) }
         }

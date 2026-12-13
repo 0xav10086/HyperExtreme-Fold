@@ -505,6 +505,18 @@ HyperOS 3 适配：
 - `FoldSlotState` 增加 `dynamicId`，规格格式 `fold|<素材id>|<ver>`；
 - 版本 `1.1.3` / versionCode `9`，Tag `9-1.1.3`。
 
+### 阶段 23：折叠动态预览 / 内屏分辨率 / 关于页标识 1.1.3.1（2026-12-13）
+
+用户反馈 1.1.3 的三个问题：
+
+1. 关于页大标题仍是上游「HyperExtreme」字标 —— 在字标下补 `FOLD` 标识；
+2. 拖视频滑块看不到预览 —— 预览改用 `getScaledFrameAtTime(..., OPTION_CLOSEST)` 解**精确时间**帧，
+   不再按同步帧对齐（有些视频整段只有一个关键帧，对齐后永远显示第一帧）；
+3. 抽出来是 960×960 —— 新增画质档：默认**内屏分辨率 1916×2160**（统一裁成内屏比例），
+   另提供 1440 / 960 短边的「高清 / 流畅」档；抽帧时按 cover 放大再中心裁切；
+4. 渲染器按帧大小动态限制纹理数（大帧 4 张、小帧 6 张），避免内屏分辨率下内存暴涨；
+5. 版本 `1.1.3.1` / versionCode `10`，Tag `10-1.1.3.1`。
+
 未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、`MIT_License.md`、`ui/MaskTabs.kt` 的 `OpenSourceLicenses` 清单、`proguard-rules.pro`、`META-INF/xposed/*`。
 
 
