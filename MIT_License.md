@@ -6,6 +6,11 @@ Copyright © 2012 Younesse ANDAM
 ## ONNX Runtime
 Copyright © Microsoft Corporation
 
+## GlassProjection / TabFold
+Copyright © 2026 spideytznn and GlassProjection contributors
+Copyright © 2026 6ZLeo and TabFold contributors
+(Foldable paper projection concept inspired by Elijah Semyonov)
+
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights

@@ -165,6 +165,9 @@ internal enum class DetailPage {
      * 正式 UI 见 [com.frederic22.hyperextreme.ui.FoldWallpaperDetail]（阶段 3 已完成）。
      */
     FoldWallpaper,
+
+    /** 「玻璃投影」二级页（2026-12-14, 0xav10086）：独立于壁纸链的 SystemUI 实时开合玻璃投影与自定义切屏角度。 */
+    GlassProjection,
 }
 
 // 二级页（[DetailPage]）的转场**不归本文件管**：它现在是独立 Activity（[MaskDetailActivity]），

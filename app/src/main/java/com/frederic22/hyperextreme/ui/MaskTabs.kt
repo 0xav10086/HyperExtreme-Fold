@@ -470,6 +470,12 @@ internal fun FunctionHome(onOpen: (DetailPage) -> Unit) {
             title = "折叠屏四壁纸",
             onClick = { onOpen(DetailPage.FoldWallpaper) },
         )
+        // 「玻璃投影」（2026-12-14, 0xav10086）：独立于壁纸链，直接运行于 SystemUI 的实时玻璃投影。
+        AppEntryCard(
+            packageName = SystemUiPackageName,
+            title = "玻璃投影",
+            onClick = { onOpen(DetailPage.GlassProjection) },
+        )
         AppEntryCard(
             packageName = SystemUiPackageName,
             title = "系统界面",
@@ -1816,6 +1822,12 @@ private val OpenSourceLicenses = listOf(
     OpenSourceEntry(
         "Material Icons", "Google", "Apache-2.0",
         "https://github.com/google/material-design-icons",
+    ),
+    // 「玻璃投影」（2026-12-14, 0xav10086）：核心光学投影着色器、7 级实时模糊金字塔、
+    // 悬停归位/端点锁存与自定义切屏状态机移植自 GlassProjection / TabFold（MIT）。
+    OpenSourceEntry(
+        "GlassProjection / TabFold", "spideytznn / 6ZLeo（灵感源自 Elijah Semyonov）", "MIT",
+        "https://github.com/spideytznn/GlassProjection",
     ),
 )
 

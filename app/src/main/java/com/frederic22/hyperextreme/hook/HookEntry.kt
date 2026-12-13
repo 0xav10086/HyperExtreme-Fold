@@ -899,6 +899,8 @@ class HookEntry : XposedModule() {
         }.apply { isDaemon = true }.start()
         // 四槽位效果路由（2026-12-10, 0xav10086）：按当前可见槽位只启动一个效果。
         FoldEffectRouter.start()
+        // 「玻璃投影」（2026-12-14, 0xav10086）：完全独立于壁纸链的 SystemUI 实时屏幕镜像投影。
+        GlassProjectionHost.start()
         // 「视差效果覆盖桌面」第二步：桌面主体层（TYPE_WALLPAPER 窗口）。
         // 拿 Context 的时机不稳定（SystemUI 里 currentApplication 有时还没就绪），
         // 所以后台重试几次；ParallaxBg 每帧也会兜底再试一次。
@@ -2082,7 +2084,7 @@ class HookEntry : XposedModule() {
          * 起因：排查时连续几轮都只能看到旧的「已挂」日志，无法区分"没装新包"和"新逻辑没跑到"。
          * **每次改动都更新它。**
          */
-    const val BUILD_TAG = "2026-12-14 / 1.1.3.4 (13)（fork：HyperExtreme Fold；应用挂载竞态修复 + 上划防闪 + 内屏横竖屏画布自适应）"
+    const val BUILD_TAG = "2026-12-14 / 1.1.3.5 (14)（fork：HyperExtreme Fold；新增玻璃投影 GlassProjection + 自定义切屏角度）"
         /** 第二个作用域（2026-09-28 起）：只为了锁屏那个「自定义锁屏」按钮的层级。 */
         const val SYSTEM_UI_PACKAGE = "com.android.systemui"
 

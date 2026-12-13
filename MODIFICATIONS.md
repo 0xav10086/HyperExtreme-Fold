@@ -592,7 +592,21 @@ SurfaceFlinger 与 `MiuiKeyguardPictorialWallpaper` 实机排查定位到根因�
 - `hook/HookEntry.kt`：更新 `BUILD_TAG`。
 - 版本 `1.1.3.4` / versionCode `13`，Tag `13-1.1.3.4`（包含阶段 26、27、28 全部修复）。
 
-未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、`MIT_License.md`、`ui/MaskTabs.kt` 的 `OpenSourceLicenses` 清单、`proguard-rules.pro`、`META-INF/xposed/*`。
+### 阶段 29：新增「玻璃投影」（GlassProjection）与可选自定义切屏角度（2026-12-14）
+
+在保留全部既有四壁纸与效果链的前提下，将开源项目 GlassProjection / TabFold（MIT 许可）的核心实时玻璃投影能力集成进 HEF，直接运行于 `com.android.systemui`（`Uid=1000`），无需无障碍服务、无线调试或 Shizuku，并与四壁纸 / 空间 / 光栅 / Alive / 折叠动态完全正交（独立开关，不互斥）。
+
+改动文件：
+- `data/GlassFlag.kt`（新增）：`debug.hyperextreme.glass_*` 系统属性通道（开关、模糊强度、起始角度、拉伸裁切、悬停恢复秒数、全局开关、自定义切屏开关、展开/合拢切屏角度）。
+- `data/MaskPrefs.kt`、`App.kt`：持久化玻璃投影全部设置并在冷启动时补推属性。
+- `hook/GlassProjectionMath.kt`（新增）：移植核心光学投影数学、自适应小角度平滑（4–9°）、180ms 中性入场、悬停恢复门控、物理磁吸合拢/内屏展平双条件锁存（适配 MIX Fold 3 `babylon` `xiaomi.sensor.fold_status` 16-float 字段与原生竖屏内屏 `turn`）、切屏渐黑与方向性切屏状态机（保留 MIT 署名）。
+- `hook/GlassBlurPyramid.kt`（新增）：移植 7 级实时 GPU 高斯模糊金字塔与 `FOLD_FRAG` 透视/圆角衰减/跨轴模糊溢出着色器（保留 MIT 署名）。
+- `hook/GlassProjectionHost.kt`（新增）：SystemUI 常驻轮询与实时渲染引擎，挂载非交互透明 `SurfaceView` 覆盖层 + `setSkipScreenshot(true)` 防递归镜像、`DisplayManager.createVirtualDisplay` 实时镜像、`TYPE_HINGE_ANGLE` + `fold_status` 监听、`ForegroundGate` 场景门控（默认桌面 + 亮屏锁屏，可选全局）、空闲 200ms 自动断开采样零待机功耗、可选 `DeviceStateManagerGlobal` 自定义切屏角度（默认关闭，退出/灭屏/端点自动释放覆写）。
+- `hook/HookEntry.kt`：在 SystemUI 分支启动 `GlassProjectionHost.start()` 并更新 `BUILD_TAG` 至 `1.1.3.5 (14)`。
+- `ui/GlassProjectionDetail.kt`（新增）、`ui/MaskSwapScreen.kt`、`ui/MaskDetailActivity.kt`、`ui/MaskTabs.kt`：新增「玻璃投影」二级设置页与功能页入口卡，并在 `OpenSourceLicenses` 增补 `GlassProjection / TabFold`（MIT）条目（原条目全部保留）。
+- `MIT_License.md`、`README.md`、`app/build.gradle.kts`：增补 MIT 版权声明与功能说明，版本号升至 `1.1.3.5` / versionCode `14`。
+
+未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、既有上游 `OpenSourceLicenses` 与 `MIT_License.md` 原条目、`proguard-rules.pro`、`META-INF/xposed/*`。
 
 
 

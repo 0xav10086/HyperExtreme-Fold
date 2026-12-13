@@ -271,6 +271,86 @@ class MaskPrefs(context: Context) {
     }
 
     /**
+     * 「玻璃投影」（GlassProjection）独立设置（2026-12-14, 0xav10086）。
+     * 与四壁纸/空间/光栅/Alive/折叠动态完全正交，不参与 WallpaperConflict 互斥。
+     */
+    val glassActive: Boolean
+        get() = prefs.getBoolean(KEY_GLASS_ACTIVE, false)
+
+    fun setGlassActive(value: Boolean) {
+        prefs.edit().putBoolean(KEY_GLASS_ACTIVE, value).commit()
+    }
+
+    val glassBlur: Int
+        get() = prefs.getInt(KEY_GLASS_BLUR, GlassFlag.DEFAULT_BLUR).coerceIn(0, 200)
+
+    fun setGlassBlur(value: Int) {
+        prefs.edit().putInt(KEY_GLASS_BLUR, value.coerceIn(0, 200)).commit()
+    }
+
+    val glassStartAngle: Int
+        get() = prefs.getInt(KEY_GLASS_START_ANGLE, GlassFlag.DEFAULT_START_ANGLE).coerceIn(1, 30)
+
+    fun setGlassStartAngle(value: Int) {
+        prefs.edit().putInt(KEY_GLASS_START_ANGLE, value.coerceIn(1, 30)).commit()
+    }
+
+    val glassStretch: Int
+        get() = prefs.getInt(KEY_GLASS_STRETCH, GlassFlag.DEFAULT_STRETCH).coerceIn(0, 125)
+
+    fun setGlassStretch(value: Int) {
+        prefs.edit().putInt(KEY_GLASS_STRETCH, value.coerceIn(0, 125)).commit()
+    }
+
+    val glassHoldSec: Int
+        get() = prefs.getInt(KEY_GLASS_HOLD_SEC, GlassFlag.DEFAULT_HOLD_SEC).coerceIn(1, 10)
+
+    fun setGlassHoldSec(value: Int) {
+        prefs.edit().putInt(KEY_GLASS_HOLD_SEC, value.coerceIn(1, 10)).commit()
+    }
+
+    val glassGlobal: Boolean
+        get() = prefs.getBoolean(KEY_GLASS_GLOBAL, false)
+
+    fun setGlassGlobal(value: Boolean) {
+        prefs.edit().putBoolean(KEY_GLASS_GLOBAL, value).commit()
+    }
+
+    val glassCustomSwitch: Boolean
+        get() = prefs.getBoolean(KEY_GLASS_CUSTOM_SWITCH, false)
+
+    fun setGlassCustomSwitch(value: Boolean) {
+        prefs.edit().putBoolean(KEY_GLASS_CUSTOM_SWITCH, value).commit()
+    }
+
+    val glassOpenAngle: Int
+        get() = prefs.getInt(KEY_GLASS_OPEN_ANGLE, GlassFlag.DEFAULT_OPEN_ANGLE).coerceIn(10, 170)
+
+    fun setGlassOpenAngle(value: Int) {
+        prefs.edit().putInt(KEY_GLASS_OPEN_ANGLE, value.coerceIn(10, 170)).commit()
+    }
+
+    val glassCloseAngle: Int
+        get() = prefs.getInt(KEY_GLASS_CLOSE_ANGLE, GlassFlag.DEFAULT_CLOSE_ANGLE).coerceIn(10, 170)
+
+    fun setGlassCloseAngle(value: Int) {
+        prefs.edit().putInt(KEY_GLASS_CLOSE_ANGLE, value.coerceIn(10, 170)).commit()
+    }
+
+    fun resetGlassDefaults() {
+        prefs.edit()
+            .putInt(KEY_GLASS_BLUR, GlassFlag.DEFAULT_BLUR)
+            .putInt(KEY_GLASS_START_ANGLE, GlassFlag.DEFAULT_START_ANGLE)
+            .putInt(KEY_GLASS_STRETCH, GlassFlag.DEFAULT_STRETCH)
+            .putInt(KEY_GLASS_HOLD_SEC, GlassFlag.DEFAULT_HOLD_SEC)
+            .putBoolean(KEY_GLASS_GLOBAL, false)
+            .putBoolean(KEY_GLASS_CUSTOM_SWITCH, false)
+            .putInt(KEY_GLASS_OPEN_ANGLE, GlassFlag.DEFAULT_OPEN_ANGLE)
+            .putInt(KEY_GLASS_CLOSE_ANGLE, GlassFlag.DEFAULT_CLOSE_ANGLE)
+            .commit()
+    }
+
+    /**
      * 「非全屏 AOD 连续过渡」（2026-12-07，**默认开**）。
      *
      * 开 = 桌面按电源键时让系统直接走 AOD 联动动画（跳过 ~720ms 纯黑渐隐）；
@@ -1546,5 +1626,16 @@ class MaskPrefs(context: Context) {
         const val KEY_DEPTH_PROBE_TOKEN = "depth_probe_token"
         const val KEY_DEPTH_PROBE_ACK = "depth_probe_ack"
         const val KEY_DEPTH_PROBE_VALUE = "depth_probe_value"
+
+        /** 「玻璃投影」（GlassProjection）设置键（2026-12-14, 0xav10086）。 */
+        const val KEY_GLASS_ACTIVE = "glass_active"
+        const val KEY_GLASS_BLUR = "glass_blur"
+        const val KEY_GLASS_START_ANGLE = "glass_start_angle"
+        const val KEY_GLASS_STRETCH = "glass_stretch"
+        const val KEY_GLASS_HOLD_SEC = "glass_hold_sec"
+        const val KEY_GLASS_GLOBAL = "glass_global"
+        const val KEY_GLASS_CUSTOM_SWITCH = "glass_custom_switch"
+        const val KEY_GLASS_OPEN_ANGLE = "glass_open_angle"
+        const val KEY_GLASS_CLOSE_ANGLE = "glass_close_angle"
     }
 }

@@ -10,6 +10,7 @@ import com.frederic22.hyperextreme.data.AodState
 import com.frederic22.hyperextreme.data.FoldControl
 import com.frederic22.hyperextreme.data.FoldFlag
 import com.frederic22.hyperextreme.data.FoldSlotFlag
+import com.frederic22.hyperextreme.data.GlassFlag
 import com.frederic22.hyperextreme.data.MaskPrefs
 import com.frederic22.hyperextreme.data.MaskScopeFlag
 import com.frederic22.hyperextreme.data.MaskStore
@@ -179,6 +180,12 @@ class App : Application() {
                 // 「非全屏 AOD 连续过渡」（2026-12-07）：同样是 debug.* 属性、不持久化，
                 // 重启后靠这里补回；SystemUI 侧 AliveDesktopAod 读它决定要不要覆写系统灭屏路径。
                 AliveFlag.pushDeskAod(prefs.aliveDeskAodOn)
+            }
+            // 「玻璃投影」（2026-12-14, 0xav10086）：独立于四壁纸与各条壁纸链；
+            // 仅在启用中或属性与设置不一致时补推（重启后自动恢复生效）。
+            val wantGlass = if (prefs.glassActive) "1" else "0"
+            if (prefs.glassActive || readSysProp(GlassFlag.PROP_ACTIVE) != wantGlass) {
+                GlassFlag.pushFromPrefs(prefs)
             }
             // AOD 在「运行中被关掉」：App 进程活着时这里能立刻响应；
             // 进程不在时由 SystemUI 侧的 ALIVE 轮询兜底（先停渲染，下次进 App 由上面的自检收敛）。
