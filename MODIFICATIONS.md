@@ -606,6 +606,15 @@ SurfaceFlinger 与 `MiuiKeyguardPictorialWallpaper` 实机排查定位到根因�
 - `ui/GlassProjectionDetail.kt`（新增）、`ui/MaskSwapScreen.kt`、`ui/MaskDetailActivity.kt`、`ui/MaskTabs.kt`：新增「玻璃投影」二级设置页与功能页入口卡，并在 `OpenSourceLicenses` 增补 `GlassProjection / TabFold`（MIT）条目（原条目全部保留）。
 - `MIT_License.md`、`README.md`、`app/build.gradle.kts`：增补 MIT 版权声明与功能说明，版本号升至 `1.1.3.5` / versionCode `14`。
 
+### 阶段 30：按需合并上游 HyperExtreme 1.1.1(1119001) 更新（2026-12-14）
+
+选择性合并上游 `8d79ce1..231a5cf`（Tag `1.1.1(1119001)`）中适用于 HyperOS 3 与本 fork 的改动，跳过仅面向 HyperOS 4 的 `hook/AodBlur.kt` 与上游版本号/品牌变更：
+
+- **Alive 壁纸 4 套新息屏样式 + 渲染修复**：合入星月（`xingyue`）、轻启（`qingqi`）、山脉（`shanmai`）、银河（`yinhe`）序列遮罩资源与预览图、`AliveMaskMotion.kt`、灰度遮罩着色器支持（`AliveGlCore.kt`）、解锁主体同步淡出（`SpatialUnlockFade.kt` + `AliveOverlay.kt` 40ms）、`RenderNode` 模糊对齐及 AOD FBO 复用（`AliveRenderer.kt`）；同时更新 `ui/FoldWallpaperDetail.kt` 显示全部 6 种 Alive 样式标签。
+- **光栅 / Alive 编辑器草稿与退出修复**：合入 `RasterDepthDraft.kt`、`GroupSheetExit.kt` 及相关卡片/弹窗修复。
+- **主页保持深色模式 + 实时液态玻璃底栏 + miuix 0.9.5-rc06**：升级 `gradle/libs.versions.toml` 的 `miuix` 至 `0.9.5-rc06`，合入 `keepHomeDark` 开关、`MainActivity.kt` 状态栏适配、`RealtimeGlassNavigationBar.kt` 与 `rememberLayerBackdrop(onDrawUnderlay=...)` 迁移。
+- **跳过未合并**：`hook/AodBlur.kt`（HyperOS 3 不支持窗口级 AOD 模糊，保留本 fork 的 `SDK_INT < 37` 跳过逻辑）、上游 `versionCode/versionName`（本 fork 升至 `1.1.3.6` / versionCode `15`）。
+
 未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、既有上游 `OpenSourceLicenses` 与 `MIT_License.md` 原条目、`proguard-rules.pro`、`META-INF/xposed/*`。
 
 

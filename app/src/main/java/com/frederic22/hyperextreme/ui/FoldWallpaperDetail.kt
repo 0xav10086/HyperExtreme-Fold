@@ -819,7 +819,7 @@ private fun EffectAssetDescription(text: String) {
 }
 
 private fun aliveStyleLabel(item: AliveItem): String =
-    if (item.style == AliveStore.STYLE_LIUGUANG) "留光" else "启航"
+    ALIVE_STYLE_LABELS.getOrElse(item.style) { ALIVE_STYLE_LABELS.first() }
 
 @Composable
 internal fun SlotThumbnail(path: String?, fallback: String = "未选择") {
