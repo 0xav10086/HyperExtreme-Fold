@@ -250,6 +250,17 @@ class MaskProvider : ContentProvider() {
             // 只读「解除景深遮挡限制」—— 与 METHOD_CONFIG 的区别是**零副作用**：
             // 不跑 syncFiles、不跑换壁纸检测、不上报。hook 侧拿不到 Context 的场景
             // （比如 DepthAvoidEvaluator$Threshold 的构造函数）也能安全调用。
+            // 只读激活状态（2026-12-13）：诊断「作用域已勾选但界面显示未激活」用。
+            // 返回进程内的 frameworkConnected 与 binder 是否还活着；无副作用。
+            "activation_state" -> Bundle().apply {
+                putBoolean("frameworkConnected", ActivationState.frameworkConnected)
+                putBoolean(
+                    "frameworkAlive",
+                    runCatching { io.github.libxposed.service.XposedProvider.isFrameworkAlive() }
+                        .getOrDefault(false),
+                )
+            }
+
             METHOD_DEPTH -> Bundle().apply {
                 putBoolean(KEY_DEPTH_OCCLUSION, prefs.depthOcclusionRemoved)
             }

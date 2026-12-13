@@ -497,9 +497,15 @@ object FoldControl {
         // Alive 成对：应用前先把锁屏/桌面归一成同一张卡，再写文件和规格。
         val normalized = normalizeAlivePairs(ctx, states)
         val files = normalized.mapNotNull { (slot, state) ->
-            val path = state.renderedPath ?: return@mapNotNull null
-            val file = File(path)
-            if (file.isFile) slot to file else null
+            val static = state.renderedPath?.let { File(it) }?.takeIf { it.isFile }
+            // 纯效果槽位没有静态图：生成一张效果封面写进 wallpaper4 契约，
+            // 锁屏↔桌面 stop/start 的空档至少还是 HEF 画面，不会露出旧系统壁纸。
+            val file = static ?: if (state.effect != FoldSlotEffect.NONE) {
+                FoldFallback.ensure(ctx, slot, state)
+            } else {
+                null
+            } ?: return@mapNotNull null
+            slot to file
         }
         // 纯效果槽位（例如只给外屏锁屏配 Alive）可以没有静态图：
         // 系统 wallpaper4 文件缺失时 FoldWallpaper 会回退原生，效果层由路由启动。

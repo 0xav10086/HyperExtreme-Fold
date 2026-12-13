@@ -1234,7 +1234,9 @@ class MaskUiState(
 
         /** 激活探测节奏：每 50ms 一次、最多 20 次（约 1 秒）。 */
         const val ActivationProbeIntervalMs = 50L
-        const val ActivationProbeAttempts = 20
+        // 4 秒（80 × 50ms）：Vector 冷启动时送 binder 常见 1~3 秒，1 秒窗口会漏
+        // （2026-12-13 用户报「明明勾了作用域仍显示未激活」；日志里 binder 实际已送出）。
+        const val ActivationProbeAttempts = 80
 
         /** 宿主模板 provider（清单里 `exported=true`）——「立即替换」与「壁纸探测」都靠唤醒它落到 hook 上。 */
         const val AOD_PROVIDER_URI = "content://miui.keyguard.editor.templatefileprovider"

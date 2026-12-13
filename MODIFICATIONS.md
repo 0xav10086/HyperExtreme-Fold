@@ -526,6 +526,21 @@ HyperOS 3 适配：
   ≥1900×2100 → 内屏分辨率，短边/长边 ≥1400 → 高清，其余 → 流畅；
 - 版本 `1.1.3.2` / versionCode `11`，Tag `11-1.1.3.2`。
 
+### 阶段 25：激活探测 + 效果封面兜底 1.1.3.3（2026-12-13/14）
+
+用户反馈作用域已勾选、Root 也有，界面仍显示「本模块未激活」。
+
+- Vector 日志确认 `Sent module binder to io.github.bemlyav86happy.hyperextreme.fold` 已送达；
+- 原激活探测窗口只有 1 秒（20×50ms），冷启动时 binder 常在 1~3 秒才到 ⇒ 界面先定格为未激活；
+- 探测窗口改为 4 秒（80×50ms），并只读同步 `frameworkConnected`；
+- `XposedProvider` 收到 binder 时打一行日志；`MaskProvider` 增加只读 `activation_state` 诊断方法
+  （返回 frameworkConnected / frameworkAlive，无副作用）；
+- 效果槽位没有 `wallpaper4_*.jpg` 时，锁屏↔桌面 stop/start 会露出旧系统壁纸：
+  新增 `FoldFallback`，应用时为纯效果槽位生成一张效果封面（Alive/动态帧/空间/光栅/视差），
+  写进同一 `wallpaper4` 契约作为显示层兜底；不改写系统壁纸文件；
+- 折叠页与应用卡增加「显示层接管 + 不改写系统壁纸文件」说明；
+- 版本 `1.1.3.3` / versionCode `12`，Tag `12-1.1.3.3`。
+
 未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、`MIT_License.md`、`ui/MaskTabs.kt` 的 `OpenSourceLicenses` 清单、`proguard-rules.pro`、`META-INF/xposed/*`。
 
 

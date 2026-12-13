@@ -338,6 +338,14 @@ internal fun FoldWallpaperDetail(state: MaskUiState) {
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
+                    text = "应用后，系统壁纸的「显示层」由 HEF 接管：有静态图的槽位使用静态图，" +
+                        "纯效果槽位会自动生成一张效果封面作为锁屏/桌面切换时的兜底。\n" +
+                        "HEF 不会改写系统壁纸文件；恢复原生后立即回到你原来的壁纸。",
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
                     text = if (enabled) {
                         "当前已启用；重新应用后建议锁屏再解锁一次。"
                     } else {
@@ -430,7 +438,7 @@ internal fun FoldWallpaperDetail(state: MaskUiState) {
                     text = when {
                         effectCount > 0 ->
                             "已配置 $effectCount 个效果槽位；只有当前可见槽位生效，" +
-                                "折叠/解锁时自动切换。应用后会重启壁纸服务。"
+                                "折叠/解锁时自动切换。纯效果槽位会生成封面兜底，不改写系统壁纸文件。"
                         else ->
                             "应用后会重启壁纸服务；若未立即生效，锁屏再解锁一次。"
                     },

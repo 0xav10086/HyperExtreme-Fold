@@ -27,6 +27,7 @@ class XposedProvider : ContentProvider() {
         if (method == METHOD_SEND_BINDER && binder != null) {
             frameworkBinder = binder
             ActivationState.recordFrameworkConnected()
+            android.util.Log.i("HyperExtreme", "XPOSED 服务 binder 已收到（模块激活）")
         }
         return Bundle()
     }
