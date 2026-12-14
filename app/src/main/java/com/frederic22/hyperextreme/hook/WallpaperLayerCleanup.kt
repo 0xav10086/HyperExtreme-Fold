@@ -3,11 +3,16 @@ package com.frederic22.hyperextreme.hook
 import android.os.Handler
 import android.os.Looper
 import android.view.SurfaceControl
+import com.frederic22.hyperextreme.data.HookWallpaperControl.Chain
 import java.util.concurrent.Executor
 
 /** 管理当前一轮挂层。摘层不依赖 GL 线程能否及时从交换缓冲返回。 */
 internal class WallpaperLayerCleanup(private val label: String) {
     private val handles = linkedSetOf<SurfaceControl>()
+    // 本 fork 的 DYN / ORIENT / SCROLL 不在独立三链枚举中，按可空匹配避免 IllegalArgumentException。
+    private val chain: Chain? = Chain.entries.find { it.name == label }
+    private var generation = 0L
+    private var mountedRecord: String? = null
     private var requested = 0L
     @Volatile var acceptingLayers = false
         private set
@@ -16,8 +21,16 @@ internal class WallpaperLayerCleanup(private val label: String) {
 
     @Synchronized fun isLatest(request: Long): Boolean = requested == request
 
-    @Synchronized fun begin(request: Long): Boolean {
+    fun begin(request: Long, key: String = ""): Boolean {
+        // Provider 调用在 GL 线程执行，不持有挂层锁，停用可以立即取消本轮。
+        val c = chain
+        val current = if (c != null && key.isNotEmpty()) WallpaperOwner.generation(c, key) else 0L
+        return accept(request, current)
+    }
+
+    @Synchronized private fun accept(request: Long, current: Long): Boolean {
         if (requested != request) return false
+        generation = current
         acceptingLayers = true
         return true
     }
@@ -33,6 +46,7 @@ internal class WallpaperLayerCleanup(private val label: String) {
     @Synchronized fun mount(transaction: SurfaceControl.Transaction) {
         check(acceptingLayers) { "挂层已取消" }
         transaction.apply()
+        mountedRecord = chain?.let { WallpaperOwner.mounted(it, generation, requested) }
     }
 
     @Synchronized fun whileActive(block: () -> Unit) {
@@ -48,14 +62,15 @@ internal class WallpaperLayerCleanup(private val label: String) {
         acceptingLayers = false
         val layers = handles.toList()
         handles.clear()
-        retire(layers)
+        retire(layers, mountedRecord)
+        mountedRecord = null
     }
 
     @Synchronized fun discard(layers: List<SurfaceControl>) {
         retire(layers.filter { handles.remove(it) })
     }
 
-    private fun retire(layers: List<SurfaceControl>, attempt: Int = 1) {
+    private fun retire(layers: List<SurfaceControl>, record: String? = null, attempt: Int = 1) {
         if (layers.isEmpty()) return
         runCatching {
             SurfaceControl.Transaction().use { tx ->
@@ -64,13 +79,14 @@ internal class WallpaperLayerCleanup(private val label: String) {
                 }
                 tx.addTransactionCommittedListener(Executor { main.post(it) }) {
                     layers.forEach(SurfaceControl::release)
+                    if (record != null) chain?.let { WallpaperOwner.retired(it, record) }
                     HookRuntime.log("$label 停用撤层已提交（${layers.size} 层）")
                 }
                 tx.apply()
             }
         }.onFailure {
             HookRuntime.log("$label 撤层事务失败（第 $attempt 次）：$it")
-            if (attempt < 3) main.postDelayed({ retire(layers, attempt + 1) }, 40L)
+            if (attempt < 3) main.postDelayed({ retire(layers, record, attempt + 1) }, 40L)
         }
     }
 

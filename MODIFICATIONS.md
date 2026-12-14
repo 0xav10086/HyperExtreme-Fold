@@ -645,6 +645,19 @@ SurfaceFlinger 与 `MiuiKeyguardPictorialWallpaper` 实机排查定位到根因�
     - `data/FoldFlag.kt`、`data/FoldSlotFlag.kt`、`hook/FoldEffectRouter.kt`：路由检测周期缩至 120ms 并新增 `fold_applied_gen` 代次确认握手，应用按钮等到新桌面效果就绪后再提示完成，点完直接上划回桌面即可看到，无需再按两次开机键。
   - `app/build.gradle.kts`、`hook/HookEntry.kt`、`README.md`：版本升至 **`1.1.5.0`（versionCode `17`）**。
 
+### 阶段 33：按需合并上游 HyperExtreme v1.1.2(1129000) 更新（2026-12-15）
+
+选择性合并上游 `231a5cf..3328dd7`（Tag `1.1.2(1129000)`）的全部核心功能与性能优化，并针对本 fork 的折叠屏四壁纸与玻璃投影做兼容适配：
+
+- **Alive「留光」息屏样式显示区域调整**：合入 `AliveCrop.kt`（相纸固定仿射映射 `paperTransform` / `legacyPaperCrop` / `aodCrop`）、`AlivePreview.kt`、`AliveStore.kt`（含旧版留光预览迁移）、`AliveGlCore.kt`（`uPaperUv`/`frameUv`）、`MaskProvider.kt`（`aod` 源图与 `aodCrop`）、`HomeBgCropActivity.kt`、`PreviewCardScaffold.kt` 与 `AliveGroupSheet.kt`（非阻塞内存预览 + 双层平滑淡入 + 删标动画修复）。
+- **Alive 性能与转场大幅优化**：合入 `AliveMaskFrames.kt`（LIFO 优先队列解码，反向瞬间丢弃旧方向任务）、`AliveLiuguang.kt`（修正进/出 AOD 轨道时长与曲线）、`AliveRenderer.kt`（零分配 `MatrixScratch` 线程局部缓冲、高斯核缓存 `cappedKernel`、`transitionGeneration` 防竞态、`postUnlockFinish` 兜底、`onKeyguardGoingAway` 解锁提前预热，保留本 fork 的 `HookRuntime.wallpaperScreenSize()` 折叠屏尺寸适配）与 `SpatialUnlockFade.kt`（`keyguardGoingAway` 钩子）。
+- **模块更新作用域重启 & 旧挂层归属自检恢复**：合入 `AppRestarter.kt`、`HookWallpaperControl.kt`、`MaskPrefs.kt`、`MaskDetailActivity.kt`、`MaskSwapScreen.kt`、`MaskTabs.kt`、`MaskUiState.kt`、`WallpaperRecovery.kt`、`WallpaperOwner.kt`、`WallpaperLayerCleanup.kt`、`UpdateRestart.kt` 与 `WallpaperProcWatch.kt`；**本 fork 适配**：
+  - `WallpaperLayerCleanup` 按可空匹配 `Chain` 以兼容 `DYN`/`ORIENT`/`SCROLL`；
+  - `WallpaperOwner` 与 `WallpaperRecovery` 在 `fold_multi=1` 折叠四壁纸模式下让路给 `FoldEffectRouter`；
+  - `UpdateRestart` 在重启作用域前先优雅暂停 `fold_multi` 与 `glass_active`（等撤层后再重启并在重启后恢复），弹窗标题与提示同步 fork 品牌。
+- **其余体验细节**：合入 `CropDoubleTap.kt`（取景页/视频裁剪页双击平滑缩放与复原）、`AliveWallpaperPage.kt`（快捷打开系统息屏设置页）、`RasterCardParts.kt` / `RasterGroupSheet.kt` / `SpatialCropActivity.kt` / `VideoTrimActivity.kt`。
+- **跳过未合并**：上游 `applicationId` 与版本号（本 fork 升至 **`1.1.6.0` / versionCode `18`**，遵循“前两位随上游、后两位本 fork 独立迭代”）。
+
 未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、既有上游 `OpenSourceLicenses` 与 `MIT_License.md` 原条目、`proguard-rules.pro`、`META-INF/xposed/*`。
 
 

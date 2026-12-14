@@ -385,6 +385,7 @@ class HookEntry : XposedModule() {
         // 这边每秒看一次（走 `remoteBoolean` / `remoteString`，prefs 文件原文优先）。
         // **独立链**：不读不写任何 parallax 字段，也不碰视差的 View 树。
         Thread {
+            WallpaperOwner.awaitStartup()
             var lastKey: String? = null
             var lastScope = Int.MIN_VALUE
             // 折叠槽位屏幕作用域：-1 = 普通空间；0 = 仅内屏；1 = 仅外屏（2026-12-10）。
@@ -536,6 +537,7 @@ class HookEntry : XposedModule() {
         // 两套壁纸各自一个渲染器、各自一组属性（`raster_*` vs `spatial_*`），互不读对方。
         // 每秒看一次；active/key/scope 一起读，避免"active 已刷新、scope 还是旧的"。
         Thread {
+            WallpaperOwner.awaitStartup()
             var lastKey: String? = null
             var lastScope = Int.MIN_VALUE
             // 折叠槽位屏幕作用域：-1 = 普通光栅；0 = 仅内屏；1 = 仅外屏（2026-12-09）。
@@ -688,6 +690,7 @@ class HookEntry : XposedModule() {
         // Alive 只有 LSPosed 一条链（AOD 动画必须挂 SystemUI 的 lease），
         // 所以判据就是 active + key；scope 固定全局，留着属性只为对齐另外两条链。
         Thread {
+            WallpaperOwner.awaitStartup()
             var lastKey: String? = null
             var lastScope = Int.MIN_VALUE
             // 折叠槽位屏幕作用域：-1 = 普通 Alive；0 = 仅内屏；1 = 仅外屏（2026-12-10）。
@@ -2086,7 +2089,7 @@ class HookEntry : XposedModule() {
          * 起因：排查时连续几轮都只能看到旧的「已挂」日志，无法区分"没装新包"和"新逻辑没跑到"。
          * **每次改动都更新它。**
          */
-    const val BUILD_TAG = "2026-12-15 / 1.1.5.0 (17)（fork：HyperExtreme Fold；1.1.5.0 滚动壁纸 + 动态壁纸解锁从头播放与黑闪修复）"
+    const val BUILD_TAG = "2026-12-15 / 1.1.6.0 (18)（fork：HyperExtreme Fold；按需合并上游 HyperExtreme v1.1.2(1129000)）"
         /** 第二个作用域（2026-09-28 起）：只为了锁屏那个「自定义锁屏」按钮的层级。 */
         const val SYSTEM_UI_PACKAGE = "com.android.systemui"
 
