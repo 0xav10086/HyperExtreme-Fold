@@ -474,6 +474,12 @@ internal fun FunctionHome(onOpen: (DetailPage) -> Unit) {
             title = "方向壁纸",
             onClick = { onOpen(DetailPage.OrientationWallpaper) },
         )
+        // 「滚动壁纸」（1.1.5，2026-12-15, 0xav10086）：桌面左右滑屏时宽图跟随平移（内屏 + 外屏桌面）。
+        AppEntryCard(
+            packageName = MiuiWallpaperPackageName,
+            title = "滚动壁纸",
+            onClick = { onOpen(DetailPage.ScrollWallpaper) },
+        )
         // 「折叠屏四壁纸」（2026-12-08, 0xav10086）：内屏/外屏 × 锁屏/桌面四张独立静态壁纸。
         // 与上面三条壁纸链互斥（同一时刻只允许一条生效）。
         AppEntryCard(

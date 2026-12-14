@@ -59,8 +59,9 @@ internal object FoldFallback {
             FoldSlotEffect.ALIVE -> aliveItem?.let {
                 if (slot.isHome) it.desktopSource ?: it.coverFile else it.coverFile
             }
-            FoldSlotEffect.FOLD_VIDEO -> foldFrameSource(ctx, state.dynamicId.orEmpty())
+            FoldSlotEffect.FOLD_VIDEO -> foldFrameSource(ctx, state.dynamicId.orEmpty(), slot)
             FoldSlotEffect.ORIENTATION -> orientFrameSource(ctx, state.dynamicId.orEmpty())
+            FoldSlotEffect.SCROLL -> scrollFrameSource(ctx, state.dynamicId.orEmpty())
             FoldSlotEffect.SPATIAL -> spatialSource(ctx, state.spatialKey.orEmpty())
             FoldSlotEffect.RASTER -> rasterSource(ctx, state.rasterGroupId.orEmpty())
             FoldSlotEffect.PARALLAX -> parallaxSource(ctx, state.renderedPath)
@@ -154,17 +155,28 @@ internal object FoldFallback {
             .firstOrNull { it.id == id && it.usable }
     }
 
-    private fun foldFrameSource(ctx: Context, id: String): File? {
+    private fun foldFrameSource(ctx: Context, id: String, slot: FoldSlot): File? {
         val item = DynamicStore.load(ctx, id) ?: return null
         if (item.kind != DynamicKind.FOLD_VIDEO) return null
-        // 取中间帧：锁屏 / 桌面都可能是半开或全开，中间帧的观感最不突兀。
-        return item.frameFile(item.frameCount / 2) ?: item.preview
+        // 若开启「展开解锁时从头播放」且为桌面槽位，兜底图对齐第 0 帧；否则对齐展开末帧。
+        val idx = if (slot.isHome && item.playOnUnlock) {
+            0
+        } else {
+            (item.frameCount - 1).coerceAtLeast(0)
+        }
+        return item.frameFile(idx) ?: item.preview
     }
 
     private fun orientFrameSource(ctx: Context, id: String): File? {
         val item = DynamicStore.load(ctx, id) ?: return null
         if (item.kind != DynamicKind.ORIENTATION) return null
         return item.firstOrientFile()
+    }
+
+    private fun scrollFrameSource(ctx: Context, id: String): File? {
+        val item = DynamicStore.load(ctx, id) ?: return null
+        if (item.kind != DynamicKind.SCROLL) return null
+        return item.frameFile(0)?.takeIf { it.isFile } ?: item.preview
     }
 
     private fun spatialSource(ctx: Context, key: String): File? {

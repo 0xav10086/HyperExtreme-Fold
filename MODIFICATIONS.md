@@ -630,6 +630,21 @@ SurfaceFlinger 与 `MiuiKeyguardPictorialWallpaper` 实机排查定位到根因�
     - `hook/OrientationRenderer.kt`：开启自动旋转与重力跟随并切至 180° 倒置时，通过 `IWindowManager.freezeDisplayRotation(0, ROTATION_180)` 同步倒转系统桌面与状态栏（离开/灭屏/停用时 `thawDisplayRotation` 还原自由旋转）；同时补齐 `uRotA/uRotB` 相对旋转校正，确保自动旋转关闭或任意物理朝向下壁纸内容始终正立。
   - `app/build.gradle.kts`、`hook/HookEntry.kt`、`README.md`：版本升至 **`1.1.4`（versionCode `16`）**。
 
+### 阶段 32：`1.1.5.0` 滚动壁纸（内屏 + 外屏桌面）+ 折叠动态解锁播放与黑闪修复（2026-12-15）
+
+- **折叠动态壁纸展开态解锁黑闪修复**：
+  - `hook/DynamicRenderer.kt`：修复 `startInternal()` 首帧把帧下标 `first` 误作 OpenGL 纹理句柄传入 `drawFrame()` 导致挂载瞬间渲染纯黑帧的 Bug（改为取 `textures[first]` 并同步记录 `lastDrawnIndex`）；同时内屏冷启动未记录铰链角度时默认位置对齐展开态末帧（`1.0f`）。
+  - `data/FoldFallback.kt`：`foldFrameSource()` 兜底封面改取展开末帧（`frameCount - 1`），与展开态实际帧对齐，避免解锁时从中间帧跳变。
+- **`1.1.5` 滚动壁纸（内屏 + 外屏桌面，零新增 LSPosed 作用域）**：
+  - `hook/ScrollOffsetBridge.kt`（新增）：在 `com.miui.miwallpaper` 进程拦截折叠屏构造器里的 `setOffsetNotificationsEnabled(false)` 并对桌面引擎强制开启（含 `onCreate` 兜底），同时 hook `UniversalWallpaper$UniversalEngine#onOffsetsChanged`，将桌面滑动偏移 `xOffset` 经共享内存系统属性 `debug.hyperextreme.scroll_offset` 低延迟桥接至 SystemUI。
+  - `hook/ScrollRenderer.kt`（新增）：在 SystemUI 挂载 `he-scroll-desk`，启动时自动置位 `Settings.Secure` 的 `pref_key_wallpaper_screen_scrolled_span=1` 以开启 MIUI 桌面偏移上报（退出时还原）；支持 120Hz 自适应平滑平移（紧跟手指 / 顺滑阻尼 / 柔和缓冲）、滚动幅度、反向滚动、画面缩放（窄图自动补足水平可滚余量）与内屏旋转零闪烁原子重建画布。
+  - `data/DynamicStore.kt`、`data/FoldControl.kt`、`data/FoldSlotFlag.kt`、`data/FoldFallback.kt`、`hook/FoldEffectRouter.kt`、`hook/HookEntry.kt`：新增 `DynamicKind.SCROLL("scroll")`、`FoldSlotEffect.SCROLL`、`createScroll()`/`updateScroll()` 及路由接入。
+  - `ui/ScrollWallpaperDetail.kt`（新增）、`ui/FoldWallpaperDetail.kt`、`ui/MaskSwapScreen.kt`、`ui/MaskDetailActivity.kt`、`ui/MaskTabs.kt`：新增「功能 → 滚动壁纸」页面（含实时拖动视野框预览与原地编辑）并在内屏/外屏桌面槽位开放「滚动壁纸」选项；修复不同动态类效果（折叠动态/方向/滚动）互切时误用旧 `dynamicId` 导致提示素材不存在的 Bug。
+  - **展开解锁从头播放 & 应用即刻生效**：
+    - `data/DynamicStore.kt`、`hook/DynamicRenderer.kt`、`ui/FoldDynamicDetail.kt`、`data/FoldFallback.kt`：新增折叠动态「展开解锁时从头播放」开关（支持对已有素材直接切换，无需重抽帧），解锁播放期间采用半分辨率快速解码（`inSampleSize=2`）+ 步长抽帧 + GPU 60fps 帧间插值 + 丢弃过期解码队列，1.4s 顺滑播完并停稳后自动升级回原生 `1916×2160` 全分辨率（中途合拢立即交回铰链控制）。
+    - `data/FoldFlag.kt`、`data/FoldSlotFlag.kt`、`hook/FoldEffectRouter.kt`：路由检测周期缩至 120ms 并新增 `fold_applied_gen` 代次确认握手，应用按钮等到新桌面效果就绪后再提示完成，点完直接上划回桌面即可看到，无需再按两次开机键。
+  - `app/build.gradle.kts`、`hook/HookEntry.kt`、`README.md`：版本升至 **`1.1.5.0`（versionCode `17`）**。
+
 未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、既有上游 `OpenSourceLicenses` 与 `MIT_License.md` 原条目、`proguard-rules.pro`、`META-INF/xposed/*`。
 
 

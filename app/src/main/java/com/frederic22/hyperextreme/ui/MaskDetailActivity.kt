@@ -309,6 +309,7 @@ internal fun MaskDetailScreen(page: DetailPage, onClose: () -> Unit) {
                     DetailPage.StaticWallpaper -> "静态壁纸"
                     DetailPage.FoldDynamic -> "折叠动态壁纸"
                     DetailPage.OrientationWallpaper -> "方向壁纸"
+                    DetailPage.ScrollWallpaper -> "滚动壁纸"
                     DetailPage.SystemUi -> "系统界面"
                     DetailPage.LogoAdjust -> "设置"
                     DetailPage.Licenses -> "第三方许可证"
@@ -391,6 +392,7 @@ internal fun MaskDetailScreen(page: DetailPage, onClose: () -> Unit) {
                     DetailPage.StaticWallpaper -> StaticWallpaperDetail()
                     DetailPage.FoldDynamic -> FoldDynamicDetail()
                     DetailPage.OrientationWallpaper -> OrientationWallpaperDetail()
+                    DetailPage.ScrollWallpaper -> ScrollWallpaperDetail()
                     DetailPage.SystemUi -> SystemUiDetail(state)
                     DetailPage.LogoAdjust -> LogoAdjustDetail(state)
                     DetailPage.Licenses -> LicensesDetail()

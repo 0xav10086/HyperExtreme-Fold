@@ -60,8 +60,11 @@ object FoldFlag {
     /** 1 = 四槽位独立效果模式（由 App 应用时写入；路由线程以此为准）。 */
     const val PROP_MULTI = "debug.hyperextreme.fold_multi"
 
-    /** 应用代次（单调递增时间戳，2026-12-14）：防止 `fold_multi` 0→1 快于路由 250ms 周期而被漏检。 */
+    /** 应用代次（单调递增时间戳，2026-12-14）：防止 `fold_multi` 0→1 快于路由周期而被漏检。 */
     const val PROP_GEN = "debug.hyperextreme.fold_gen"
+
+    /** 路由确认已处理的应用代次（2026-12-15）：应用按钮等到路由启动桌面效果后再返回，上划回桌面即见。 */
+    const val PROP_APPLIED_GEN = "debug.hyperextreme.fold_applied_gen"
 
     /** 异步写属性；root 不可用时静默失败（界面状态仍正确，只是不生效）。 */
     fun push(active: Boolean) {

@@ -129,6 +129,8 @@ class HookEntry : XposedModule() {
             // 空间壁纸：把系统壁纸的**真实 alpha** 桥给 SystemUI（解锁淡出不猜时长）。
             // 真值来源 = `UniversalWallpaper$UniversalEngine#h(float, SurfaceControl)` 里的 setAlpha。
             guard("空间壁纸-壁纸alpha") { SpatialWallpaperAlpha.install(this, param.classLoader) }
+            // 1.1.5 滚动壁纸：将桌面左右滑动偏移 xOffset 桥给 SystemUI 的 ScrollRenderer。
+            guard("滚动壁纸-偏移桥") { ScrollOffsetBridge.install(this, param.classLoader) }
             // **关掉系统对壁纸 leash 的 zoom-out**（2026-11-15）：它只缩放我们这些 leash 子层，
             // 系统壁纸自己有 `Wallpaper Transform wrapper` 补偿 ⇒ 真机「进桌面时有轻微摆动缩放」。
             guard("壁纸 zoom-off") { WallpaperZoomOff.install(this, param.classLoader) }
@@ -2084,7 +2086,7 @@ class HookEntry : XposedModule() {
          * 起因：排查时连续几轮都只能看到旧的「已挂」日志，无法区分"没装新包"和"新逻辑没跑到"。
          * **每次改动都更新它。**
          */
-    const val BUILD_TAG = "2026-12-14 / 1.1.4 (16)（fork：HyperExtreme Fold；玻璃投影第2期黑底切屏渐亮 + 1.1.4 方向壁纸）"
+    const val BUILD_TAG = "2026-12-15 / 1.1.5.0 (17)（fork：HyperExtreme Fold；1.1.5.0 滚动壁纸 + 动态壁纸解锁从头播放与黑闪修复）"
         /** 第二个作用域（2026-09-28 起）：只为了锁屏那个「自定义锁屏」按钮的层级。 */
         const val SYSTEM_UI_PACKAGE = "com.android.systemui"
 

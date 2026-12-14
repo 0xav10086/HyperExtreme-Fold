@@ -24,8 +24,8 @@ import kotlin.math.min
 /** 显示方式：填满（裁切）/ 适应（留边）。 */
 enum class FoldFitMode { FILL, FIT }
 
-/** 槽位内容类型（2026-12-10：静态/视差/空间/光栅/Alive；2026-12-13：折叠动态；2026-12-14：方向壁纸）。 */
-enum class FoldSlotEffect { NONE, PARALLAX, SPATIAL, RASTER, ALIVE, FOLD_VIDEO, ORIENTATION }
+/** 槽位内容类型（2026-12-10：静态/视差/空间/光栅/Alive；2026-12-13：折叠动态；2026-12-14：方向壁纸；2026-12-15：滚动壁纸）。 */
+enum class FoldSlotEffect { NONE, PARALLAX, SPATIAL, RASTER, ALIVE, FOLD_VIDEO, ORIENTATION, SCROLL }
 
 /** 一个槽位的裁剪参数（scale 是相对"刚好铺满"的倍率，1..4）。 */
 data class FoldCrop(
@@ -286,7 +286,10 @@ object FoldControl {
                 rasterGroupId = if (effect == FoldSlotEffect.RASTER) rasterGroupId else null,
                 spatialKey = if (effect == FoldSlotEffect.SPATIAL) spatialKey else null,
                 aliveId = null,
-                dynamicId = if (effect == FoldSlotEffect.FOLD_VIDEO || effect == FoldSlotEffect.ORIENTATION) {
+                dynamicId = if (effect == FoldSlotEffect.FOLD_VIDEO ||
+                    effect == FoldSlotEffect.ORIENTATION ||
+                    effect == FoldSlotEffect.SCROLL
+                ) {
                     dynamicId
                 } else {
                     null
@@ -588,6 +591,19 @@ object FoldControl {
                     if (item == null || item.kind != DynamicKind.ORIENTATION) {
                         return Result.failure(
                             IllegalStateException("${slot.title}的方向壁纸套图不存在，请在「功能 → 方向壁纸」重新创建"),
+                        )
+                    }
+                }
+                FoldSlotEffect.SCROLL -> {
+                    if (!slot.isHome) {
+                        return Result.failure(
+                            IllegalStateException("滚动壁纸仅支持内屏 / 外屏桌面槽位"),
+                        )
+                    }
+                    val item = DynamicStore.load(ctx, state.dynamicId.orEmpty())
+                    if (item == null || item.kind != DynamicKind.SCROLL) {
+                        return Result.failure(
+                            IllegalStateException("${slot.title}的滚动壁纸素材不存在，请在「功能 → 滚动壁纸」重新创建"),
                         )
                     }
                 }

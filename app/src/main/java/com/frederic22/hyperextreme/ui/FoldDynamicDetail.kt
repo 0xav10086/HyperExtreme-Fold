@@ -80,6 +80,7 @@ internal fun FoldDynamicDetail() {
     var frameCount by remember { mutableIntStateOf(60) }
     var stiffness by remember { mutableIntStateOf(200) }
     var quality by remember { mutableStateOf(DynamicQuality.SCREEN) }
+    var playOnUnlock by remember { mutableStateOf(false) }
     var trimStart by remember { mutableStateOf(0f) }
     var trimEnd by remember { mutableStateOf(1f) }
     var previewSec by remember { mutableStateOf(0f) }
@@ -130,6 +131,7 @@ internal fun FoldDynamicDetail() {
         val end = trimEnd
         val stiff = stiffness
         val q = quality
+        val unlockPlay = playOnUnlock
         scope.launch {
             importing = true
             progress = 0f
@@ -144,6 +146,7 @@ internal fun FoldDynamicDetail() {
                         trimEnd = end,
                         stiffness = stiff,
                         quality = q,
+                        playOnUnlock = unlockPlay,
                         onProgress = { done, total ->
                             progress = if (total <= 0) 0f else done.toFloat() / total
                         },
@@ -232,6 +235,13 @@ internal fun FoldDynamicDetail() {
                     selectedIndex = Stiffnesses.indexOf(stiffness).coerceAtLeast(1),
                     onSelect = { stiffness = Stiffnesses.getOrElse(it) { 200 } },
                     summary = "角度跟随的阻尼；标准档与系统折叠动态壁纸一致",
+                    enabled = !importing,
+                )
+                SwitchRow(
+                    title = "展开解锁时从头播放",
+                    summary = "完全展开状态下从锁屏进入桌面时，从第 0 帧完整播放一遍（下方已有视频也可直接开关）",
+                    checked = playOnUnlock,
+                    onCheckedChange = { playOnUnlock = it },
                     enabled = !importing,
                 )
             }
@@ -397,6 +407,18 @@ internal fun FoldDynamicDetail() {
                 index = index,
                 item = item,
                 enabled = !importing,
+                onTogglePlayOnUnlock = { on ->
+                    scope.launch {
+                        withContext(Dispatchers.IO) { DynamicStore.setFoldPlayOnUnlock(item, on) }
+                        reload++
+                        AppToast.show(
+                            ctx,
+                            if (on) "已开启展开解锁从头播放；请到「折叠屏四壁纸」重新点一次应用生效"
+                            else "已关闭展开解锁从头播放；请到「折叠屏四壁纸」重新点一次应用生效",
+                            long = true,
+                        )
+                    }
+                },
                 onDelete = {
                     val used = FoldControl.loadStates(ctx).values.any { it.dynamicId == item.id }
                     if (used) {
@@ -468,6 +490,7 @@ private fun DynamicItemCard(
     index: Int,
     item: DynamicItem,
     enabled: Boolean,
+    onTogglePlayOnUnlock: (Boolean) -> Unit,
     onDelete: () -> Unit,
 ) {
     Card(
@@ -477,38 +500,47 @@ private fun DynamicItemCard(
             .padding(top = 12.dp),
         insideMargin = PaddingValues(0.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SlotThumbnail(item.preview?.absolutePath, "视频")
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SlotThumbnail(item.preview?.absolutePath, "视频")
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "视频 ${index + 1}",
+                        style = MiuixTheme.textStyles.headline1,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "${item.frameCount} 帧 · ${item.frameWidth}×${item.frameHeight} · " +
+                            "${item.angleStart}°～${item.angleEnd}° · ${item.quality.label}",
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
                 Text(
-                    text = "视频 ${index + 1}",
-                    style = MiuixTheme.textStyles.headline1,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "${item.frameCount} 帧 · ${item.frameWidth}×${item.frameHeight} · " +
-                        "${item.angleStart}°～${item.angleEnd}° · ${item.quality.label}",
-                    style = MiuixTheme.textStyles.body2,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    text = "删除",
+                    color = if (enabled) {
+                        MiuixTheme.colorScheme.primary
+                    } else {
+                        MiuixTheme.colorScheme.disabledOnSurface
+                    },
+                    style = MiuixTheme.textStyles.button,
+                    modifier = Modifier
+                        .clickable(enabled = enabled) { onDelete() }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                 )
             }
-            Text(
-                text = "删除",
-                color = if (enabled) {
-                    MiuixTheme.colorScheme.primary
-                } else {
-                    MiuixTheme.colorScheme.disabledOnSurface
-                },
-                style = MiuixTheme.textStyles.button,
-                modifier = Modifier
-                    .clickable(enabled = enabled) { onDelete() }
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            SwitchRow(
+                title = "展开解锁时从头播放",
+                summary = "完全展开从锁屏进入桌面时完整播放一遍（中途合拢立即交回铰链控制）",
+                checked = item.playOnUnlock,
+                onCheckedChange = onTogglePlayOnUnlock,
+                enabled = enabled,
             )
         }
     }

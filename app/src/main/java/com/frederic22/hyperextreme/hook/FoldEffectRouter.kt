@@ -22,7 +22,7 @@ import com.frederic22.hyperextreme.data.SpatialFlag
 
 internal object FoldEffectRouter {
 
-    private const val TICK_MS = 250L
+    private const val TICK_MS = 120L
 
     private fun log(msg: String) = HookRuntime.log("FOLD-ROUTER $msg")
 
@@ -95,6 +95,10 @@ internal object FoldEffectRouter {
                             log("检测到内屏旋转尺寸变化（$lastScreenSize → $curScreenSize）→ 通知方向壁纸原地重建画布")
                             OrientationRenderer.onDisplaySizeChanged()
                             lastScreenSize = curScreenSize
+                        } else if (spec.startsWith("scroll|")) {
+                            log("检测到内屏旋转尺寸变化（$lastScreenSize → $curScreenSize）→ 通知滚动壁纸原地重建画布")
+                            ScrollRenderer.onDisplaySizeChanged()
+                            lastScreenSize = curScreenSize
                         } else if (spec.startsWith("alive|") || spec.startsWith("spatial|") || spec.startsWith("fold|")) {
                             log("检测到内屏旋转尺寸变化（$lastScreenSize → $curScreenSize）→ 按新尺寸重挂（${slot.key}）")
                             forceRestart = true
@@ -124,6 +128,7 @@ internal object FoldEffectRouter {
                                     }
                                     !OrientationRenderer.isHealthy(expected)
                                 }
+                                spec.startsWith("scroll|") -> !ScrollRenderer.isHealthy()
                                 spec.startsWith("alive|") -> {
                                     val expected = when {
                                         lastAliveGlobal -> MaskPrefs.SPATIAL_SCOPE_GLOBAL
@@ -168,6 +173,9 @@ internal object FoldEffectRouter {
                         lastSlot == sibling.key &&
                         orientIdentity(lastSpec.orEmpty()) == orientId &&
                         OrientationRenderer.isHealthy(MaskPrefs.SPATIAL_SCOPE_GLOBAL)
+                    val unlockedFromInnerLock = !forceRestart &&
+                        lastSlot == FoldSlot.INNER_LOCK.key &&
+                        slot == FoldSlot.INNER_HOME
                     log("可见槽位=${slot.key} 规格=$spec（旧=${lastSlot}/${lastSpec}）")
                     if (reuseGlobal) {
                         setProp(
@@ -180,15 +188,18 @@ internal object FoldEffectRouter {
                         lastScreenSize = curScreenSize
                         lastDynamicGlobal = false
                         lastOrientGlobal = false
+                        if (gen.isNotEmpty()) setProp(FoldFlag.PROP_APPLIED_GEN, gen)
                         continue
                     }
                     if (reuseDynamic) {
                         log("复用全局折叠动态链（${slot.key} ↔ ${sibling.key}，不重启渲染器）")
+                        if (unlockedFromInnerLock) DynamicRenderer.onUnlockedFromLock()
                         lastSlot = slot.key
                         lastSpec = spec
                         lastScreenSize = curScreenSize
                         lastAliveGlobal = false
                         lastOrientGlobal = false
+                        if (gen.isNotEmpty()) setProp(FoldFlag.PROP_APPLIED_GEN, gen)
                         continue
                     }
                     if (reuseOrient) {
@@ -198,6 +209,7 @@ internal object FoldEffectRouter {
                         lastScreenSize = curScreenSize
                         lastAliveGlobal = false
                         lastDynamicGlobal = false
+                        if (gen.isNotEmpty()) setProp(FoldFlag.PROP_APPLIED_GEN, gen)
                         continue
                     }
                     stopAll(ctx, release = false, bumpStops = forceRestart)
@@ -208,6 +220,7 @@ internal object FoldEffectRouter {
                         forceGlobalAlive = sameAlivePair,
                         forceGlobalDynamic = sameDynamicPair,
                         forceGlobalOrient = sameOrientPair,
+                        triggerUnlockPlay = unlockedFromInnerLock,
                     )
                     lastSlot = slot.key
                     lastSpec = spec
@@ -216,6 +229,7 @@ internal object FoldEffectRouter {
                     lastDynamicGlobal = sameDynamicPair
                     lastOrientGlobal = sameOrientPair
                     lastHealthCheckAt = SystemClock.elapsedRealtime()
+                    if (gen.isNotEmpty()) setProp(FoldFlag.PROP_APPLIED_GEN, gen)
                 } catch (t: Throwable) {
                     log("异常：${t.javaClass.simpleName}: ${t.message}")
                     runCatching { Thread.sleep(500L) }
@@ -287,9 +301,10 @@ internal object FoldEffectRouter {
             setProp(HookWallpaperControl.Chain.SPATIAL.stopProperty, stamp)
             setProp(HookWallpaperControl.Chain.ALIVE.stopProperty, stamp)
         }
-        // 折叠动态与方向壁纸直接释放 GL 层与传感器。
+        // 折叠动态、方向壁纸与滚动壁纸直接释放 GL 层与传感器/滚动上报。
         DynamicRenderer.stop()
         OrientationRenderer.stop()
+        ScrollRenderer.stop()
         wakePolls()
     }
 
@@ -304,6 +319,7 @@ internal object FoldEffectRouter {
         forceGlobalAlive: Boolean = false,
         forceGlobalDynamic: Boolean = false,
         forceGlobalOrient: Boolean = false,
+        triggerUnlockPlay: Boolean = false,
     ) {
         val parts = spec.split('|')
         when (parts.firstOrNull()) {
@@ -315,8 +331,9 @@ internal object FoldEffectRouter {
             "raster" -> startRaster(slot, parts)
             "spatial" -> startSpatial(slot, parts)
             "alive" -> startAlive(slot, parts, forceGlobalAlive)
-            "fold" -> startFoldDynamic(ctx, slot, parts, forceGlobalDynamic)
+            "fold" -> startFoldDynamic(ctx, slot, parts, forceGlobalDynamic, triggerUnlockPlay)
             "orient" -> startOrientation(ctx, slot, parts, forceGlobalOrient)
+            "scroll" -> startScroll(ctx, slot, parts)
             else -> Unit
         }
     }
@@ -343,11 +360,24 @@ internal object FoldEffectRouter {
         log("启动方向壁纸槽位=${slot.key} id=$id scope=$scope")
     }
 
+    private fun startScroll(ctx: Context, slot: FoldSlot, p: List<String>) {
+        if (!slot.isHome) {
+            log("滚动壁纸仅支持桌面槽位，忽略槽位=${slot.key}")
+            return
+        }
+        val id = p.getOrNull(1).orEmpty()
+        if (id.isEmpty()) return
+        clearHeavy(stopScroll = false)
+        ScrollRenderer.start(ctx, id, sourceSlot = slot.key)
+        log("启动滚动壁纸槽位=${slot.key} id=$id")
+    }
+
     private fun startFoldDynamic(
         ctx: Context,
         slot: FoldSlot,
         p: List<String>,
         forceGlobal: Boolean,
+        triggerUnlockPlay: Boolean = false,
     ) {
         if (!slot.isInner) {
             log("折叠动态仅支持内屏，忽略槽位=${slot.key}")
@@ -361,8 +391,11 @@ internal object FoldEffectRouter {
             else -> MaskPrefs.SPATIAL_SCOPE_DESKTOP
         }
         clearHeavy(stopDynamic = false)
-        DynamicRenderer.start(ctx, id, scope, displayId = 0, sourceSlot = slot.key)
-        log("启动折叠动态槽位=${slot.key} id=$id scope=$scope")
+        DynamicRenderer.start(
+            ctx, id, scope, displayId = 0, sourceSlot = slot.key,
+            triggerUnlockPlay = triggerUnlockPlay,
+        )
+        log("启动折叠动态槽位=${slot.key} id=$id scope=$scope unlockPlay=$triggerUnlockPlay")
     }
 
     private fun startRaster(slot: FoldSlot, p: List<String>) {
@@ -436,12 +469,17 @@ internal object FoldEffectRouter {
         )
     }
 
-    private fun clearHeavy(stopDynamic: Boolean = true, stopOrient: Boolean = true) {
+    private fun clearHeavy(
+        stopDynamic: Boolean = true,
+        stopOrient: Boolean = true,
+        stopScroll: Boolean = true,
+    ) {
         setProp(RasterFlag.PROP_ACTIVE, "0")
         setProp(SpatialFlag.PROP_ACTIVE, "0")
         setProp(AliveFlag.PROP_ACTIVE, "0")
         if (stopDynamic) DynamicRenderer.stop()
         if (stopOrient) OrientationRenderer.stop()
+        if (stopScroll) ScrollRenderer.stop()
     }
 
     /**

@@ -25,10 +25,11 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** 动态壁纸类型；1.1.3 折叠动态，1.1.4 方向壁纸，后续滚动复用同一套存储。 */
+/** 动态壁纸类型；1.1.3 折叠动态，1.1.4 方向壁纸，1.1.5 滚动壁纸复用同一套存储。 */
 enum class DynamicKind(val id: String) {
     FOLD_VIDEO("fold"),
     ORIENTATION("orient"),
+    SCROLL("scroll"),
 }
 
 /**
@@ -82,12 +83,24 @@ internal data class DynamicItem(
     val fadeMs: Int = DynamicStore.FADE_NORMAL,
     /** 方向壁纸触发方式：true = 随手持重力姿态，false = 仅随系统屏幕旋转。 */
     val followSensor: Boolean = true,
+    /** 滚动壁纸滑动幅度（0.2..1.0，默认 1.0 = 全宽）。 */
+    val scrollRange: Float = 1.0f,
+    /** 滚动壁纸是否反向平移。 */
+    val scrollReverse: Boolean = false,
+    /** 滚动壁纸跟随手感：0=紧跟手指 / 1=顺滑阻尼 / 2=柔和缓冲。 */
+    val scrollSmooth: Int = DynamicStore.SCROLL_SMOOTH_NORMAL,
+    /** 滚动壁纸额外放大倍率（1.0..1.5，默认 1.0；窄图运行时会自动补余量）。 */
+    val scrollZoom: Float = 1.0f,
+    /** 折叠动态壁纸：完全展开态从锁屏解锁进入桌面时，是否从第 0 帧完整播完一遍。 */
+    val playOnUnlock: Boolean = false,
 ) {
     /** 换素材不改 id：渲染器靠这个版本串判断要不要重载。 */
     val imageVer: String
         get() = listOf(
             id, frameCount, frameWidth, frameHeight, angleStart, angleEnd, stiffness,
-            orientMask, fadeMs, followSensor, createdAt,
+            orientMask, fadeMs, followSensor,
+            (scrollRange * 100).roundToInt(), scrollReverse, scrollSmooth, (scrollZoom * 100).roundToInt(),
+            playOnUnlock, createdAt,
         ).joinToString("|").hashCode().toUInt().toString(16)
 
     val usable: Boolean
@@ -95,6 +108,7 @@ internal data class DynamicItem(
             DynamicKind.FOLD_VIDEO -> frameCount > 0 && frameFile(0)?.isFile == true
             DynamicKind.ORIENTATION -> orientMask != 0 &&
                 (0..3).any { hasOrientDir(it) && frameFile(it)?.isFile == true }
+            DynamicKind.SCROLL -> frameCount > 0 && frameFile(0)?.isFile == true
         }
 
     fun hasOrientDir(dirIndex: Int): Boolean = dirIndex in 0..3 && (orientMask and (1 shl dirIndex)) != 0
@@ -143,6 +157,20 @@ internal object DynamicStore {
         val dirs = (0..3).filter { item.hasOrientDir(it) }.joinToString("/") { ORIENT_DIR_SHORT[it] }
         val mode = if (item.followSensor) "随姿态" else "随旋转"
         return "${item.orientDirCount} 向（$dirs）· $mode · ${item.fadeMs}ms"
+    }
+
+    /** 滚动壁纸手感档位。 */
+    const val SCROLL_SMOOTH_INSTANT = 0
+    const val SCROLL_SMOOTH_NORMAL = 1
+    const val SCROLL_SMOOTH_SOFT = 2
+
+    val SCROLL_SMOOTH_NAMES = listOf("紧跟手指", "顺滑阻尼", "柔和缓冲")
+
+    fun scrollSummary(item: DynamicItem): String {
+        val pct = (item.scrollRange.coerceIn(0.2f, 1.0f) * 100f).roundToInt()
+        val smooth = SCROLL_SMOOTH_NAMES.getOrElse(item.scrollSmooth) { SCROLL_SMOOTH_NAMES[1] }
+        val rev = if (item.scrollReverse) " · 反向" else ""
+        return "${item.frameWidth}×${item.frameHeight} · 幅度 ${pct}% · $smooth$rev"
     }
 
     fun root(ctx: Context): File = File(ctx.filesDir, ROOT)
@@ -204,6 +232,11 @@ internal object DynamicStore {
             orientMask = o.optInt("orientMask", 0),
             fadeMs = o.optInt("fadeMs", FADE_NORMAL).coerceIn(100, 1000),
             followSensor = o.optBoolean("followSensor", true),
+            scrollRange = o.optDouble("scrollRange", 1.0).toFloat().coerceIn(0.2f, 1.0f),
+            scrollReverse = o.optBoolean("scrollReverse", false),
+            scrollSmooth = o.optInt("scrollSmooth", SCROLL_SMOOTH_NORMAL).coerceIn(0, 2),
+            scrollZoom = o.optDouble("scrollZoom", 1.0).toFloat().coerceIn(1.0f, 1.5f),
+            playOnUnlock = o.optBoolean("playOnUnlock", false),
         )
         if (!item.usable) return null
         item
@@ -212,6 +245,17 @@ internal object DynamicStore {
     fun delete(item: DynamicItem) {
         runCatching { item.dir.deleteRecursively() }
     }
+
+    /** 直接切换已有折叠动态素材的「展开解锁从头播放」开关（原地改 meta.json，无需重新抽帧）。 */
+    fun setFoldPlayOnUnlock(item: DynamicItem, enabled: Boolean): DynamicItem? = runCatching {
+        if (item.kind != DynamicKind.FOLD_VIDEO) return null
+        val mf = File(item.dir, META)
+        if (!mf.isFile) return null
+        val o = JSONObject(mf.readText())
+        o.put("playOnUnlock", enabled)
+        mf.writeText(o.toString())
+        load(item.dir)
+    }.getOrNull()
 
     /** 读源视频时长 / 显示尺寸 / 旋转（IO 线程；导入前预览用）。 */
     fun readVideoInfo(ctx: Context, uri: Uri): VideoInfo? = runCatching {
@@ -263,6 +307,7 @@ internal object DynamicStore {
         quality: DynamicQuality = DynamicQuality.SCREEN,
         angleStart: Int = 60,
         angleEnd: Int = 175,
+        playOnUnlock: Boolean = false,
         onProgress: (Int, Int) -> Unit = { _, _ -> },
         isCancelled: () -> Boolean = { false },
     ): DynamicItem {
@@ -370,6 +415,7 @@ internal object DynamicStore {
                         put("trimEnd", end.toDouble())
                         put("sourceDurationMs", durationMs)
                         put("sourceRotation", rotation)
+                        put("playOnUnlock", playOnUnlock)
                         put("createdAt", createdAt)
                     }.toString(),
                 )
@@ -564,6 +610,174 @@ internal object DynamicStore {
             preview?.recycle()
             if (tmp.exists()) tmp.deleteRecursively()
         }
+    }
+
+    /**
+     * 创建一套「滚动壁纸」（1.1.5，内屏 + 外屏桌面，IO 线程调用）。
+     * 保留原图宽高比（不裁成单屏），仅在超出 `4096×2520` 安全纹理上限时等比缩放。
+     */
+    fun createScroll(
+        ctx: Context,
+        uri: Uri,
+        scrollRange: Float = 1.0f,
+        scrollReverse: Boolean = false,
+        scrollSmooth: Int = SCROLL_SMOOTH_NORMAL,
+        scrollZoom: Float = 1.0f,
+    ): DynamicItem {
+        val id = newId(ctx)
+        val tmp = File(root(ctx), ".tmp_$id")
+        val framesDir = File(tmp, DynamicItem.FRAMES)
+        if (!framesDir.mkdirs()) throw IllegalStateException("无法创建滚动壁纸目录")
+        var bmp: Bitmap? = null
+        var preview: Bitmap? = null
+        try {
+            bmp = decodeScrollBitmap(ctx, uri)
+                ?: throw IllegalStateException("无法读取所选图片")
+            writeJpeg(bmp, File(framesDir, "f_000.jpg"), 92)
+            preview = scaleLongSide(bmp, 960)
+            writeJpeg(preview, File(tmp, PREVIEW), 88)
+            val createdAt = System.currentTimeMillis()
+            File(tmp, META).writeText(
+                JSONObject().apply {
+                    put("version", META_VERSION)
+                    put("id", id)
+                    put("kind", DynamicKind.SCROLL.id)
+                    put("frames", 1)
+                    put("frameWidth", bmp.width)
+                    put("frameHeight", bmp.height)
+                    put("scrollRange", scrollRange.coerceIn(0.2f, 1.0f).toDouble())
+                    put("scrollReverse", scrollReverse)
+                    put("scrollSmooth", scrollSmooth.coerceIn(0, 2))
+                    put("scrollZoom", scrollZoom.coerceIn(1.0f, 1.5f).toDouble())
+                    put("createdAt", createdAt)
+                }.toString(),
+            )
+            val finalDir = File(root(ctx), id)
+            if (!tmp.renameTo(finalDir)) {
+                if (!tmp.copyRecursively(finalDir, overwrite = true)) {
+                    throw IllegalStateException("滚动壁纸落盘失败")
+                }
+                tmp.deleteRecursively()
+            }
+            return load(finalDir) ?: throw IllegalStateException("滚动壁纸写入后读不出来")
+        } finally {
+            if (preview != null && preview !== bmp) preview.recycle()
+            bmp?.recycle()
+            if (tmp.exists()) tmp.deleteRecursively()
+        }
+    }
+
+    /** 原地更新一套已保存的「滚动壁纸」（保留原 id，刷新 imageVer；IO 线程调用）。 */
+    fun updateScroll(
+        ctx: Context,
+        existing: DynamicItem,
+        newUri: Uri?,
+        scrollRange: Float = 1.0f,
+        scrollReverse: Boolean = false,
+        scrollSmooth: Int = SCROLL_SMOOTH_NORMAL,
+        scrollZoom: Float = 1.0f,
+    ): DynamicItem {
+        val id = existing.id
+        val tmp = File(root(ctx), ".tmp_edit_${id}_${System.currentTimeMillis()}")
+        val framesDir = File(tmp, DynamicItem.FRAMES)
+        if (!framesDir.mkdirs()) throw IllegalStateException("无法创建滚动壁纸临时目录")
+        var bmp: Bitmap? = null
+        var preview: Bitmap? = null
+        try {
+            val outFrame = File(framesDir, "f_000.jpg")
+            val fw: Int
+            val fh: Int
+            if (newUri != null) {
+                bmp = decodeScrollBitmap(ctx, newUri)
+                    ?: throw IllegalStateException("无法读取新选择的图片")
+                writeJpeg(bmp, outFrame, 92)
+                preview = scaleLongSide(bmp, 960)
+                writeJpeg(preview, File(tmp, PREVIEW), 88)
+                fw = bmp.width
+                fh = bmp.height
+            } else {
+                val oldFrame = existing.frameFile(0)?.takeIf { it.isFile }
+                    ?: throw IllegalStateException("原滚动壁纸文件不存在")
+                oldFrame.copyTo(outFrame, overwrite = true)
+                val oldPreview = existing.preview?.takeIf { it.isFile }
+                if (oldPreview != null) {
+                    oldPreview.copyTo(File(tmp, PREVIEW), overwrite = true)
+                } else {
+                    bmp = BitmapFactory.decodeFile(oldFrame.absolutePath)
+                    if (bmp != null) {
+                        preview = scaleLongSide(bmp, 960)
+                        writeJpeg(preview, File(tmp, PREVIEW), 88)
+                    }
+                }
+                fw = existing.frameWidth
+                fh = existing.frameHeight
+            }
+            val updatedAt = System.currentTimeMillis()
+            File(tmp, META).writeText(
+                JSONObject().apply {
+                    put("version", META_VERSION)
+                    put("id", id)
+                    put("kind", DynamicKind.SCROLL.id)
+                    put("frames", 1)
+                    put("frameWidth", fw)
+                    put("frameHeight", fh)
+                    put("scrollRange", scrollRange.coerceIn(0.2f, 1.0f).toDouble())
+                    put("scrollReverse", scrollReverse)
+                    put("scrollSmooth", scrollSmooth.coerceIn(0, 2))
+                    put("scrollZoom", scrollZoom.coerceIn(1.0f, 1.5f).toDouble())
+                    put("createdAt", updatedAt)
+                }.toString(),
+            )
+            val finalDir = existing.dir
+            val backup = File(root(ctx), ".bak_${id}_${System.currentTimeMillis()}")
+            if (finalDir.exists() && !finalDir.renameTo(backup)) {
+                throw IllegalStateException("替换原滚动壁纸目录失败")
+            }
+            val ok = tmp.renameTo(finalDir) || run {
+                val copied = tmp.copyRecursively(finalDir, overwrite = true)
+                if (copied) tmp.deleteRecursively()
+                copied
+            }
+            if (!ok) {
+                if (backup.exists()) backup.renameTo(finalDir)
+                throw IllegalStateException("写入修改后的滚动壁纸失败")
+            }
+            if (backup.exists()) backup.deleteRecursively()
+            return load(finalDir) ?: throw IllegalStateException("修改后的滚动壁纸读不出来")
+        } finally {
+            if (preview != null && preview !== bmp) preview.recycle()
+            bmp?.recycle()
+            if (tmp.exists()) tmp.deleteRecursively()
+        }
+    }
+
+    /** 按原比例解码长/宽图，保证宽 ≤ 4096 且高 ≤ 2520，既清晰又不超过 GPU 纹理上限。 */
+    private fun decodeScrollBitmap(ctx: Context, uri: Uri): Bitmap? = runCatching {
+        val src = ImageDecoder.createSource(ctx.contentResolver, uri)
+        ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val w = info.size.width.coerceAtLeast(1)
+            val h = info.size.height.coerceAtLeast(1)
+            val scale = min(1f, min(4096f / w, 2520f / h))
+            if (scale < 1f) {
+                decoder.setTargetSize(
+                    (w * scale).roundToInt().coerceAtLeast(1),
+                    (h * scale).roundToInt().coerceAtLeast(1),
+                )
+            }
+        }
+    }.getOrNull()
+
+    private fun scaleLongSide(src: Bitmap, maxLongSide: Int): Bitmap {
+        val longest = max(src.width, src.height).coerceAtLeast(1)
+        if (longest <= maxLongSide) return src
+        val scale = maxLongSide.toFloat() / longest
+        return Bitmap.createScaledBitmap(
+            src,
+            (src.width * scale).roundToInt().coerceAtLeast(1),
+            (src.height * scale).roundToInt().coerceAtLeast(1),
+            true,
+        )
     }
 
     private fun decodeImageRespectExif(ctx: Context, uri: Uri, maxTargetEdge: Int): Bitmap? = runCatching {

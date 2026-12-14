@@ -63,6 +63,13 @@ internal object FoldSlotFlag {
                 if (item.kind != DynamicKind.ORIENTATION) return null
                 "orient|${item.id}|${item.imageVer}"
             }
+            FoldSlotEffect.SCROLL -> {
+                // 滚动壁纸支持内屏与外屏桌面（1.1.5）。
+                if (!slot.isHome) return null
+                val item = DynamicStore.load(ctx, state.dynamicId.orEmpty()) ?: return null
+                if (item.kind != DynamicKind.SCROLL) return null
+                "scroll|${item.id}|${item.imageVer}"
+            }
         }
     }
 
@@ -103,6 +110,16 @@ internal object FoldSlotFlag {
             appendLine("setprop ${FoldFlag.PROP_ALIVE} ${if (anyAlive) 1 else 0}")
             appendLine("setprop ${FoldFlag.PROP_GEN} ${quote(gen)}")
             appendLine("setprop ${FoldFlag.PROP_MULTI} 1")
+            // 等待 FoldEffectRouter 确认接管本代次并给 GL 线程短暂挂载缓冲，
+            // 让用户点完应用后直接上划返回桌面就能看到最新壁纸/效果，无需熄屏再解锁。
+            appendLine("i=0")
+            appendLine("while [ \"\$i\" -lt 25 ]; do")
+            appendLine("  APPLIED=\$(getprop ${FoldFlag.PROP_APPLIED_GEN} 2>/dev/null || true)")
+            appendLine("  if [ \"\$APPLIED\" = ${quote(gen)} ]; then break; fi")
+            appendLine("  sleep 0.1")
+            appendLine("  i=\$((i + 1))")
+            appendLine("done")
+            appendLine("sleep 0.3")
             appendLine("echo FOLD_SPEC_OK")
         }
         val result = RootShell.run(script, timeoutSeconds = 60)

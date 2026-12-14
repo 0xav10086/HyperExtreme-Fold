@@ -163,6 +163,9 @@ internal enum class DetailPage {
     /** 「方向壁纸」二级页（1.1.4，2026-12-14, 0xav10086）：配置 4 方向套图 → 分配到内屏槽位。 */
     OrientationWallpaper,
 
+    /** 「滚动壁纸」二级页（1.1.5，2026-12-15, 0xav10086）：配置横版宽图 → 分配到内屏/外屏桌面槽位。 */
+    ScrollWallpaper,
+
     SystemUi,
 
     /** 「LOGO 调整」二级页（2026-12-02）：我的设置页 / 系统更新页 两个 logo 与五个 dimen。 */

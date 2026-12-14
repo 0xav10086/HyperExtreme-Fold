@@ -51,6 +51,7 @@ internal object DynamicRenderer {
     private const val AUTHORITY = "io.github.bemlyav86happy.hyperextreme.fold.provider"
     private const val HINGE_SENSOR_TYPE = 36
     private const val MAX_TEXTURES_SMALL = 6
+    private const val UNLOCK_PLAY_DURATION_MS = 1400L
 
     private fun log(msg: String) = HookRuntime.log("$TAG $msg")
 
@@ -94,9 +95,17 @@ internal object DynamicRenderer {
      * @param scope [com.frederic22.hyperextreme.data.MaskPrefs.SPATIAL_SCOPE_LOCK] /
      *              `..._DESKTOP` / `..._GLOBAL`
      */
-    fun start(ctx: Context, key: String, scope: Int, displayId: Int, sourceSlot: String) {
+    fun start(
+        ctx: Context,
+        key: String,
+        scope: Int,
+        displayId: Int,
+        sourceSlot: String,
+        triggerUnlockPlay: Boolean = false,
+    ) {
         if (key.isEmpty()) return
         if (runningKey == key && runningScope == scope && runningDisplay == displayId && started) {
+            if (triggerUnlockPlay) onUnlockedFromLock()
             return
         }
         runningKey = key
@@ -106,9 +115,20 @@ internal object DynamicRenderer {
         val h = handler ?: return
         val appCtx = ctx.applicationContext ?: ctx
         lastStartRunnable?.let { h.removeCallbacks(it) }
-        val r = startRunnable(appCtx, key, scope, displayId, sourceSlot)
+        val r = startRunnable(appCtx, key, scope, displayId, sourceSlot, triggerUnlockPlay)
         lastStartRunnable = r
         h.post(r)
+    }
+
+    /** 锁屏与桌面复用同一折叠动态链时，从锁屏解锁到内屏桌面触发一次从头播放（若素材已开启）。 */
+    fun onUnlockedFromLock() {
+        if (!started) return
+        handler?.post {
+            val m = meta ?: return@post
+            if (!started || !m.playOnUnlock) return@post
+            if (!isUnfoldedForUnlockPlay(m)) return@post
+            beginUnlockPlay()
+        }
     }
 
     private var lastStartRunnable: Runnable? = null
@@ -146,11 +166,12 @@ internal object DynamicRenderer {
         scope: Int,
         displayId: Int,
         sourceSlot: String,
+        triggerUnlockPlay: Boolean,
     ): Runnable = Runnable {
         if (runningKey != key || runningScope != scope || runningDisplay != displayId) return@Runnable
         stopInternal("restart")
         try {
-            startInternal(ctx, key, scope, displayId, sourceSlot)
+            startInternal(ctx, key, scope, displayId, sourceSlot, triggerUnlockPlay)
             started = true
         } catch (t: Throwable) {
             log("启动失败：${t.javaClass.simpleName}: ${t.message}")
@@ -178,6 +199,7 @@ internal object DynamicRenderer {
         val angleStart: Float,
         val angleEnd: Float,
         val stiffness: Float,
+        val playOnUnlock: Boolean,
     )
 
     private class Mount(
@@ -210,8 +232,11 @@ internal object DynamicRenderer {
 
     /** 帧索引 → GL 纹理。只在 GL 线程读写。 */
     private val textures = LinkedHashMap<Int, Int>()
+    private val textureFullRes = HashMap<Int, Boolean>()
     private val pending = HashSet<Int>()
     private var frameGen = 0
+    @Volatile private var unlockMinFrame = 0
+    private var unlockDrawCount = 0
 
     private var sensorManager: SensorManager? = null
     private var sensor: Sensor? = null
@@ -228,6 +253,11 @@ internal object DynamicRenderer {
             val t = ((raw - m.angleStart) / (m.angleEnd - m.angleStart)).coerceIn(0f, 1f)
             target = t
             lastAngleHint = raw
+            // 解锁播放途中如果用户真的开始合拢折叠屏，立刻交回铰链弹簧控制
+            if (unlockPlaying && raw < m.angleEnd - 18f) {
+                unlockPlaying = false
+                log("检测到合拢动作（${raw.toInt()}°）→ 中断解锁播放，交回铰链控制")
+            }
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -241,6 +271,8 @@ internal object DynamicRenderer {
     private var target = 0.5f
     private var pos = 0.5f
     private var vel = 0f
+    private var unlockPlaying = false
+    private var unlockPlayStartAt = 0L
     private var lastStepAt = 0L
     private var lastDrawnIndex = -Int.MAX_VALUE
     private var lastDrawnMix = -1f
@@ -265,7 +297,11 @@ internal object DynamicRenderer {
                     val dt = if (lastStepAt == 0L) 0.016f else
                         ((now - lastStepAt) / 1000f).coerceIn(0.001f, 0.05f)
                     lastStepAt = now
-                    stepSpring(dt)
+                    if (unlockPlaying) {
+                        stepUnlockPlay(now)
+                    } else {
+                        stepSpring(dt)
+                    }
                     drawIfNeeded(now)
                 }
             } catch (t: Throwable) {
@@ -284,16 +320,25 @@ internal object DynamicRenderer {
 
     // ───────────────────────────── 启动 / 停止 ─────────────────────────────
 
-    private fun startInternal(ctx: Context, key: String, scope: Int, displayId: Int, slot: String) {
+    private fun startInternal(
+        ctx: Context,
+        key: String,
+        scope: Int,
+        displayId: Int,
+        slot: String,
+        triggerUnlockPlay: Boolean = false,
+    ) {
         appCtx = ctx
         this.key = key
         sourceSlot = slot
         runningDisplay = displayId
         frameGen++
         mounted = false
-        target = 0.5f
-        pos = 0.5f
+        target = 1f
+        pos = 1f
         vel = 0f
+        unlockPlaying = false
+        unlockPlayStartAt = 0L
         lastRawAngle = Float.NaN
         lastDrawnIndex = -Int.MAX_VALUE
         lastDrawnMix = -1f
@@ -311,6 +356,14 @@ internal object DynamicRenderer {
             val t = ((hint - m.angleStart) / (m.angleEnd - m.angleStart)).coerceIn(0f, 1f)
             target = t
             pos = t
+        }
+        val shouldPlayUnlock = triggerUnlockPlay && m.playOnUnlock && isUnfoldedForUnlockPlay(m)
+        if (shouldPlayUnlock) {
+            pos = 0f
+            target = 1f
+            vel = 0f
+            unlockPlaying = true
+            unlockPlayStartAt = SystemClock.uptimeMillis()
         }
         val screenSize = HookRuntime.wallpaperScreenSize()
         screenW = screenSize.width
@@ -390,11 +443,26 @@ internal object DynamicRenderer {
         quad = ByteBuffer.allocateDirect(QUAD.size * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(QUAD); position(0) }
 
-        // 四、首帧（同步解一张，避免黑屏）
+        // 四、首帧（同步解一张并传真实 GL 纹理句柄，避免帧下标当纹理导致首帧黑闪）
         val first = frameIndexAt(pos)
-        ensureFrame(first, sync = true)
-        if (textures.isEmpty()) throw IllegalStateException("首帧解码失败")
-        drawFrame(first, min(first + 1, meta!!.frames - 1), 0f)
+        val firstSample = if (unlockPlaying) unlockSampleSize() else 1
+        ensureFrame(first, sync = true, sampleSize = firstSample)
+        val firstTex = textures[first] ?: textures.values.firstOrNull()
+            ?: throw IllegalStateException("首帧解码失败")
+        drawFrame(firstTex, firstTex, 0f)
+        lastDrawnIndex = first
+        lastDrawnMix = 0f
+        if (unlockPlaying) {
+            // 同步首帧已就绪后重置播放起点，并按步长预热前几帧半分辨率纹理
+            unlockMinFrame = 0
+            unlockDrawCount = 1
+            unlockPlayStartAt = SystemClock.uptimeMillis()
+            val stride = unlockStride(m.frames)
+            for (s in 1..3) {
+                ensureFrame(min(s * stride, m.frames - 1), sync = false, sampleSize = firstSample)
+            }
+            log("完全展开解锁 → 从第 0 帧完整播放（${UNLOCK_PLAY_DURATION_MS}ms，步长=$stride，采样=1/$firstSample）")
+        }
 
         // 五、传感器 + 循环
         sensorManager = ctx.getSystemService(SensorManager::class.java)
@@ -446,6 +514,7 @@ internal object DynamicRenderer {
         program = 0
         textures.values.forEach { runCatching { GLES20.glDeleteTextures(1, intArrayOf(it), 0) } }
         textures.clear()
+        textureFullRes.clear()
         pending.clear()
 
         if (display != null && context != null) {
@@ -458,6 +527,7 @@ internal object DynamicRenderer {
         eglConfig = null
         frameGen++
         mounted = false
+        unlockPlaying = false
         meta = null
         appCtx = null
         log("已停止（$reason）")
@@ -507,6 +577,49 @@ internal object DynamicRenderer {
         }
     }
 
+    private fun isUnfoldedForUnlockPlay(m: Meta): Boolean {
+        val h = lastAngleHint
+        return h < 0f || h >= (m.angleEnd - 15f)
+    }
+
+    private fun unlockStride(frames: Int): Int = ((frames - 1) / 24).coerceAtLeast(1)
+
+    private fun unlockSampleSize(): Int = if (frameW >= 1400) 2 else 1
+
+    private fun beginUnlockPlay() {
+        val m = meta ?: return
+        pos = 0f
+        target = 1f
+        vel = 0f
+        unlockPlaying = true
+        unlockMinFrame = 0
+        unlockDrawCount = 0
+        unlockPlayStartAt = SystemClock.uptimeMillis()
+        lastDrawnIndex = -Int.MAX_VALUE
+        lastDrawnMix = -1f
+        val sample = unlockSampleSize()
+        val stride = unlockStride(m.frames)
+        ensureFrame(0, sync = true, sampleSize = sample)
+        for (s in 1..3) {
+            ensureFrame(min(s * stride, m.frames - 1), sync = false, sampleSize = sample)
+        }
+        log("解锁复用链路 → 从第 0 帧完整播放（${UNLOCK_PLAY_DURATION_MS}ms，步长=$stride，采样=1/$sample）")
+    }
+
+    private fun stepUnlockPlay(now: Long) {
+        val u = ((now - unlockPlayStartAt) / UNLOCK_PLAY_DURATION_MS.toFloat()).coerceIn(0f, 1f)
+        // 轻度缓出：前段明快、末段自然收停在展开末帧
+        pos = (u * (1.35f - 0.35f * u)).coerceIn(0f, 1f)
+        vel = 1f
+        if (u >= 1f) {
+            unlockPlaying = false
+            pos = 1f
+            target = 1f
+            vel = 0f
+            log("解锁播放完成（共绘制 $unlockDrawCount 帧）")
+        }
+    }
+
     private fun stepSpring(dt: Float) {
         val m = meta ?: return
         val w = sqrt(m.stiffness.coerceIn(20f, 1000f))
@@ -531,13 +644,47 @@ internal object DynamicRenderer {
         val m = meta ?: return
         val maxIndex = m.frames - 1
         val p = (pos.coerceIn(0f, 1f) * maxIndex)
+        if (unlockPlaying) {
+            val stride = unlockStride(m.frames)
+            val sample = unlockSampleSize()
+            val k0 = ((floor(p).toInt() / stride) * stride).coerceIn(0, maxIndex)
+            val k1 = min(k0 + stride, maxIndex)
+            val span = (k1 - k0).coerceAtLeast(1)
+            val mix = if (k0 == k1) 0f else ((p - k0) / span.toFloat()).coerceIn(0f, 1f)
+            unlockMinFrame = k0
+
+            ensureFrame(k0, sync = false, sampleSize = sample)
+            ensureFrame(k1, sync = false, sampleSize = sample)
+            if (pending.size < 4) {
+                ensureFrame(min(k1 + stride, maxIndex), sync = false, sampleSize = sample)
+                ensureFrame(min(k1 + stride * 2, maxIndex), sync = false, sampleSize = sample)
+            }
+
+            val texA = textures[k0] ?: 0
+            val texB = textures[k1] ?: 0
+            if (texA == 0 && texB == 0) return
+            val a = if (texA != 0) texA else texB
+            val b = if (texB != 0) texB else a
+            val actualMix = if (texA != 0 && texB != 0) mix else 0f
+            if (k0 == lastDrawnIndex && abs(actualMix - lastDrawnMix) < 0.002f) return
+            drawFrame(a, b, actualMix)
+            unlockDrawCount++
+            lastDrawnIndex = k0
+            lastDrawnMix = actualMix
+            evictTextures(k0, budget = maxOf(maxTextures, 6), protectNext = k1)
+            return
+        }
+
         val i0 = floor(p).toInt().coerceIn(0, maxIndex)
         val i1 = min(i0 + 1, maxIndex)
         val mix = if (i0 == i1) 0f else (p - i0).coerceIn(0f, 1f)
 
-        ensureFrame(i0, sync = false)
-        ensureFrame(i1, sync = false)
-        prefetchAround(i0, if (vel >= 0f) 1 else -1)
+        val needUpgrade = abs(target - pos) < 0.001f && textureFullRes[i0] == false
+        ensureFrame(i0, sync = false, sampleSize = 1, upgradeFullRes = needUpgrade)
+        ensureFrame(i1, sync = false, sampleSize = 1)
+        if (pending.size < 4) {
+            prefetchAround(i0, if (vel >= 0f) 1 else -1)
+        }
 
         val texA = textures[i0] ?: 0
         val texB = textures[i1] ?: 0
@@ -598,13 +745,20 @@ internal object DynamicRenderer {
 
     // ───────────────────────────── 帧纹理 ─────────────────────────────
 
-    private fun ensureFrame(index: Int, sync: Boolean) {
-        if (textures.containsKey(index) || index in pending) return
+    private fun ensureFrame(
+        index: Int,
+        sync: Boolean,
+        sampleSize: Int = 1,
+        upgradeFullRes: Boolean = false,
+    ) {
+        val hasTex = textures.containsKey(index)
+        if (hasTex && !(upgradeFullRes && textureFullRes[index] == false)) return
+        if (index in pending) return
         val m = meta ?: return
         if (index < 0 || index >= m.frames) return
         if (sync) {
-            val bmp = decodeFrame(index) ?: return
-            uploadFrame(index, bmp)
+            val bmp = decodeFrame(index, sampleSize) ?: return
+            uploadFrame(index, bmp, fullRes = sampleSize <= 1, replace = upgradeFullRes)
             return
         }
         pending.add(index)
@@ -612,31 +766,48 @@ internal object DynamicRenderer {
         val ctx = appCtx ?: return
         val h = decodeHandler ?: return
         val k = key
+        val forUnlock = unlockPlaying && !upgradeFullRes
         h.post {
-            val bmp = decodeFrame(ctx, k, index)
+            // 解锁播放时丢弃已被播头越过的过期帧，确保解码线程始终领先播头
+            if (forUnlock && unlockPlaying && index < unlockMinFrame) {
+                handler?.post { if (gen == frameGen) pending.remove(index) }
+                return@post
+            }
+            val bmp = decodeFrame(ctx, k, index, sampleSize)
             handler?.post {
                 if (gen != frameGen) {
                     bmp?.recycle()
                     return@post
                 }
                 pending.remove(index)
-                if (bmp != null) uploadFrame(index, bmp)
+                if (bmp != null) {
+                    uploadFrame(index, bmp, fullRes = sampleSize <= 1, replace = upgradeFullRes)
+                    if (upgradeFullRes) {
+                        lastDrawnIndex = -Int.MAX_VALUE
+                    }
+                }
             }
         }
     }
 
     private fun prefetchAround(center: Int, direction: Int) {
         if (direction >= 0) {
-            for (i in 1..2) ensureFrame(center + i, sync = false)
+            for (i in 1..2) ensureFrame(center + i, sync = false, sampleSize = 1)
         } else {
-            for (i in 1..2) ensureFrame(center - i, sync = false)
+            for (i in 1..2) ensureFrame(center - i, sync = false, sampleSize = 1)
         }
     }
 
-    private fun uploadFrame(index: Int, bmp: Bitmap) {
-        if (textures.containsKey(index)) {
-            bmp.recycle()
-            return
+    private fun uploadFrame(index: Int, bmp: Bitmap, fullRes: Boolean = true, replace: Boolean = false) {
+        val existing = textures[index]
+        if (existing != null) {
+            if (!replace || textureFullRes[index] == true) {
+                bmp.recycle()
+                return
+            }
+            runCatching { GLES20.glDeleteTextures(1, intArrayOf(existing), 0) }
+            textures.remove(index)
+            textureFullRes.remove(index)
         }
         val t = IntArray(1)
         GLES20.glGenTextures(1, t, 0)
@@ -648,17 +819,19 @@ internal object DynamicRenderer {
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
         bmp.recycle()
         textures[index] = t[0]
+        textureFullRes[index] = fullRes
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
     }
 
-    private fun evictTextures(current: Int) {
-        if (textures.size <= maxTextures) return
+    private fun evictTextures(current: Int, budget: Int = maxTextures, protectNext: Int = current + 1) {
+        if (textures.size <= budget) return
         val candidates = textures.keys
-            .filter { it != current && it != current + 1 && it != current - 1 }
+            .filter { it != current && it != protectNext && it != current - 1 }
             .sortedByDescending { abs(it - current) }
         for (idx in candidates) {
-            if (textures.size <= maxTextures) break
+            if (textures.size <= budget) break
             val tex = textures.remove(idx) ?: continue
+            textureFullRes.remove(idx)
             runCatching { GLES20.glDeleteTextures(1, intArrayOf(tex), 0) }
         }
     }
@@ -678,6 +851,7 @@ internal object DynamicRenderer {
             angleStart = o.optDouble("angleStart", 60.0).toFloat(),
             angleEnd = o.optDouble("angleEnd", 175.0).toFloat(),
             stiffness = o.optInt("stiffness", 200).toFloat(),
+            playOnUnlock = o.optBoolean("playOnUnlock", false),
         )
     }.getOrNull()
 
@@ -689,7 +863,7 @@ internal object DynamicRenderer {
         o.optInt("frameWidth", 0) to o.optInt("frameHeight", 0)
     }.getOrDefault(0 to 0)
 
-    private fun decodeFrame(ctx: Context, k: String, index: Int): Bitmap? = runCatching {
+    private fun decodeFrame(ctx: Context, k: String, index: Int, sampleSize: Int = 1): Bitmap? = runCatching {
         ctx.contentResolver.openInputStream(
             Uri.parse("content://$AUTHORITY/dynamic/$k/frame/$index"),
         )?.use {
@@ -697,14 +871,15 @@ internal object DynamicRenderer {
                 it, null,
                 BitmapFactory.Options().apply {
                     inPreferredConfig = Bitmap.Config.ARGB_8888
+                    inSampleSize = sampleSize.coerceAtLeast(1)
                 },
             )
         }
     }.getOrNull()
 
-    private fun decodeFrame(index: Int): Bitmap? {
+    private fun decodeFrame(index: Int, sampleSize: Int = 1): Bitmap? {
         val ctx = appCtx ?: return null
-        return decodeFrame(ctx, key, index)
+        return decodeFrame(ctx, key, index, sampleSize)
     }
 
     // ───────────────────────────── 挂载（与 Alive 同构）─────────────────────────────
