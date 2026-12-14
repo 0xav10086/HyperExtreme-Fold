@@ -96,10 +96,11 @@ internal object SpatialUnlockFade {
             module.hook(method).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     runCatching { if (AliveRenderer.isRunning()) AliveRenderer.onKeyguardGoingAway() }
+                    runCatching { FoldEffectRouter.onKeyguardGoingAway() }
                     return chain.proceed()
                 }
             })
-            log("已挂 keyguardGoingAway 入口，Alive 解锁提前预热")
+            log("已挂 keyguardGoingAway 入口，Alive 预热与折叠路由事件唤醒就绪")
         }.onFailure { log("Alive 提前预热不可用，保留正式解锁路径 $it") }
         val dismissOk = installDismissAnimHook(module, loader)
         val exitOk = installExitAnimHook(module, loader)
@@ -243,6 +244,8 @@ internal object SpatialUnlockFade {
                         if (showing) RasterRenderer.resetAlpha() else RasterRenderer.fadeOutOnUnlock()
                         // Alive 壁纸同一条时机
                         if (showing) AliveRenderer.resetAlpha() else AliveRenderer.fadeOutOnUnlock()
+                        // 折叠屏四槽位路由：0ms 事件驱动唤醒，替代纯轮询发现锁屏↔桌面跳变（1.1.6.1）
+                        runCatching { FoldEffectRouter.onKeyguardStateChanged(showing) }
                     }
                     if (!enabled()) return result
                     when {

@@ -474,7 +474,12 @@ internal object DynamicRenderer {
         }
         attachToLeashWithRetry(scope)
         mounted = true
-        lastStepAt = SystemClock.uptimeMillis()
+        val mountedNow = SystemClock.uptimeMillis()
+        if (unlockPlaying) {
+            // 在 SurfaceControl 真正挂到桌面 leash 后对齐起点，确保 1400ms 从头播放不因挂层耗时被吃掉。
+            unlockPlayStartAt = mountedNow
+        }
+        lastStepAt = mountedNow
         // ⚠️ 必须在 scheduleNext 之前置位：runnable 的第一行就是 `if (!started) return`，
         // 否则 startInternal 里排的这帧会被直接丢掉，整个绘制循环永远起不来。
         started = true

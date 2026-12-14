@@ -658,6 +658,16 @@ SurfaceFlinger 与 `MiuiKeyguardPictorialWallpaper` 实机排查定位到根因�
 - **其余体验细节**：合入 `CropDoubleTap.kt`（取景页/视频裁剪页双击平滑缩放与复原）、`AliveWallpaperPage.kt`（快捷打开系统息屏设置页）、`RasterCardParts.kt` / `RasterGroupSheet.kt` / `SpatialCropActivity.kt` / `VideoTrimActivity.kt`。
 - **跳过未合并**：上游 `applicationId` 与版本号（本 fork 升至 **`1.1.6.0` / versionCode `18`**，遵循“前两位随上游、后两位本 fork 独立迭代”）。
 
+### 阶段 34：`1.1.6.1` 切换零空档与事件驱动解锁响应（2026-12-15）
+
+- **事件驱动替代纯轮询**：
+  - `hook/SpatialUnlockFade.kt`、`hook/AliveScrim.kt`、`hook/FoldEffectRouter.kt`：将 `KeyguardViewMediatorInjector#keyguardGoingAway`、`KeyguardStateControllerImpl#notifyKeyguardState(showing)`、`ScrimController#updateScrims` 与 `DisplayManager.DisplayListener` 全部直连 `FoldEffectRouter`，用可唤醒 `Object.wait` 取代 `Thread.sleep(120L)`，并在 400ms 窗口内优先采信进程内 `notifyKeyguardState` 真跳变，消除锁屏↔桌面与折展切屏时的轮询等待延迟。
+- **解锁预挂 + 跨效果「先挂新层、后撤旧层」零空档接力**：
+  - `hook/WallpaperLayerCleanup.kt`：为新挂载的 `SurfaceControl` 分配严格递增的正 z 序（`setLayer`，始终盖在系统壁纸 `z=0` 与旧效果层之上），并在 `mount(tx)` 挂上 `SurfaceControl.Transaction.addTransactionCommittedListener` 上屏提交回调通知 `FoldEffectRouter`。
+  - `hook/FoldEffectRouter.kt`：解耦启新链与停旧链；`keyguardGoingAway` 触发且存在独立桌面 leash 时提前在桌面 leash 预挂桌面效果（或提前触发同链折叠动态从头播放），锁屏层随 `mMiKeyguardFadingAway` 退场动画结束后再安全撤除；一般跨效果切换先挂新层、待 SurfaceFlinger 提交上屏后再撤旧层（含 650ms 超时兜底与快速反向切回取消撤层）。
+  - `hook/DynamicRenderer.kt`：解锁从头播放起点对齐到 `attachToLeashWithRetry` 完成时刻，确保 1.4s 完整播放不被挂层耗时吃掉。
+  - `app/build.gradle.kts`、`hook/HookEntry.kt`、`README.md`：版本升至 **`1.1.6.1`（versionCode `19`）**。
+
 未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、既有上游 `OpenSourceLicenses` 与 `MIT_License.md` 原条目、`proguard-rules.pro`、`META-INF/xposed/*`。
 
 
