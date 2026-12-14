@@ -15,6 +15,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.SurfaceTexture
@@ -204,6 +206,11 @@ internal object GlassProjectionHost {
 
         private var wm: WindowManager? = null
         private var overlayView: SurfaceView? = null
+        private var blackoutControl: SurfaceControl? = null
+        private var blackoutBitmap: Bitmap? = null
+        @Volatile
+        private var blackoutVisible = false
+        private val blackoutLock = Any()
         private var screenReceiver: BroadcastReceiver? = null
         private var renderThread: Thread? = null
 
@@ -290,6 +297,7 @@ internal object GlassProjectionHost {
                         }
                         Intent.ACTION_SCREEN_OFF -> {
                             screenOn = false
+                            setBlackoutVisible(false)
                             sh.post {
                                 unregisterSensors()
                                 cancelDeviceStateOverride("screen_off")
@@ -563,12 +571,116 @@ internal object GlassProjectionHost {
         }
 
         private fun detachOverlayWindow() {
+            destroyBlackoutControl()
             val sv = overlayView ?: return
             overlayView = null
             outputSurfaceRef.set(null)
             surfaceGen++
             runCatching { wm?.removeViewImmediate(sv) }
             wm = null
+        }
+
+        private fun ensureBlackoutControl(rootSc: SurfaceControl, viewSc: SurfaceControl?, setSkip: Method?, setTrusted: Method?) {
+            synchronized(blackoutLock) {
+                if (blackoutControl != null && blackoutControl!!.isValid) {
+                    if (viewSc != null && viewSc.isValid) {
+                        runCatching {
+                            SurfaceControl.Transaction().use { tx ->
+                                SurfaceControl.Transaction::class.java
+                                    .getMethod("setRelativeLayer", SurfaceControl::class.java, SurfaceControl::class.java, Int::class.javaPrimitiveType)
+                                    .invoke(tx, blackoutControl, viewSc, -1)
+                                tx.apply()
+                            }
+                        }
+                    }
+                    return
+                }
+                destroyBlackoutLocked()
+                runCatching {
+                    val pixel = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                    pixel.eraseColor(Color.BLACK)
+                    val hw = pixel.copy(Bitmap.Config.HARDWARE, false)
+                    pixel.recycle()
+                    if (hw == null) return
+                    val sc = SurfaceControl.Builder()
+                        .setName("he-glass-blackout")
+                        .setParent(rootSc)
+                        .setBufferSize(1, 1)
+                        .setOpaque(true)
+                        .setHidden(true)
+                        .build()
+                    hw.hardwareBuffer.use { hb ->
+                        SurfaceControl.Transaction().use { tx ->
+                            tx.setBuffer(sc, hb)
+                            tx.setScale(sc, 2600f, 2600f)
+                            tx.setPosition(sc, 0f, 0f)
+                            if (viewSc != null && viewSc.isValid) {
+                                runCatching {
+                                    SurfaceControl.Transaction::class.java
+                                        .getMethod("setRelativeLayer", SurfaceControl::class.java, SurfaceControl::class.java, Int::class.javaPrimitiveType)
+                                        .invoke(tx, sc, viewSc, -1)
+                                }
+                            } else {
+                                tx.setLayer(sc, -1)
+                            }
+                            setSkip?.invoke(tx, sc, true)
+                            setTrusted?.invoke(tx, sc, true)
+                            tx.apply()
+                        }
+                    }
+                    blackoutBitmap = hw
+                    blackoutControl = sc
+                    blackoutVisible = false
+                    HookRuntime.log("GLASS 黑底层 he-glass-blackout 已就绪")
+                }.onFailure {
+                    HookRuntime.log("GLASS 黑底层创建失败：${it.javaClass.simpleName}: ${it.message}")
+                    destroyBlackoutLocked()
+                }
+            }
+        }
+
+        private fun setBlackoutVisible(visible: Boolean) {
+            if (blackoutVisible == visible) return
+            synchronized(blackoutLock) {
+                val sc = blackoutControl
+                if (sc == null || !sc.isValid) {
+                    blackoutVisible = false
+                    return
+                }
+                if (blackoutVisible == visible) return
+                runCatching {
+                    SurfaceControl.Transaction().use { tx ->
+                        tx.setVisibility(sc, visible)
+                        tx.apply()
+                    }
+                    blackoutVisible = visible
+                }
+            }
+        }
+
+        private fun destroyBlackoutControl() {
+            synchronized(blackoutLock) { destroyBlackoutLocked() }
+        }
+
+        private fun destroyBlackoutLocked() {
+            blackoutVisible = false
+            val sc = blackoutControl
+            blackoutControl = null
+            if (sc != null) {
+                runCatching {
+                    if (sc.isValid) {
+                        SurfaceControl.Transaction().use { tx ->
+                            tx.setVisibility(sc, false)
+                            tx.reparent(sc, null)
+                            tx.apply()
+                        }
+                    }
+                    sc.release()
+                }
+            }
+            val bmp = blackoutBitmap
+            blackoutBitmap = null
+            runCatching { if (bmp != null && !bmp.isRecycled) bmp.recycle() }
         }
 
         private fun applySkipScreenshot(sv: SurfaceView, tag: String) {
@@ -618,6 +730,9 @@ internal object GlassProjectionHost {
                         }
                     }
                     if (okView || okRoot || trustView || trustRoot) tx.apply()
+                    if (rootSc != null && rootSc.isValid) {
+                        ensureBlackoutControl(rootSc, vsc, setSkip, setTrusted)
+                    }
                 }
             }.onFailure {
                 HookRuntime.log("GLASS setSkipScreenshot/Trusted 异常（$tag）：${it.javaClass.simpleName}: ${it.message}")
@@ -875,6 +990,7 @@ internal object GlassProjectionHost {
                 val holdGate = GlassFoldHoldGate()
                 val returnMotion = GlassFoldReturnMotion()
                 val screenFade = GlassScreenFade()
+                val coverLayout = GlassCoverLayoutReady()
                 val idleGate = GlassRenderIdleGate()
                 val drawGate = GlassRenderDrawGate()
                 var wasHeld = false
@@ -952,8 +1068,6 @@ internal object GlassProjectionHost {
                         if (inner) eased else rawAngle, inner, startAngle, physicallyBlocked,
                     ) > 0f
 
-                    val entry = entrance.update(now, visible, sceneChanged, sceneStartedAt, if (inner) 180 else 80)
-
                     holdGate.configure(c.holdSeconds, startAngle)
                     val held = if (fullyOpened && inner) {
                         wasHeld
@@ -962,18 +1076,46 @@ internal object GlassProjectionHost {
                     }
                     wasHeld = held
 
+                    screenFade.configure(c.openAngle, c.closeAngle)
+                    screenFade.update(now, rawAngle, inner, c.customSwitch && interactiveAllowed, held)
+                    val coverToken = screenFade.token()
+                    val fadeActive = screenFade.active()
+                    val darkness = screenFade.darkness()
+                    setBlackoutVisible(screenFade.backing())
+
+                    val sourceChanged = sourceReady.getAndSet(false)
+                    val coverReady = coverLayout.update(
+                        now = now,
+                        nextToken = coverToken,
+                        started = screenFade.startedAt(),
+                        geometry = "${sw}x${sh}:$rot",
+                        on = displayOn,
+                        valid = sw > 0 && sh > 0,
+                        fresh = sourceChanged,
+                        minimumWait = if (inner) 120L else 450L,
+                    )
+                    val waitingForCover = coverToken != 0L && !coverReady
+                    val entry = when {
+                        waitingForCover -> {
+                            entrance.update(now, false, false)
+                            0f
+                        }
+                        coverReady -> entrance.update(now, visible, true, now - 180L, if (inner) 180 else 80)
+                        else -> entrance.update(now, visible, sceneChanged, sceneStartedAt, if (inner) 180 else 80)
+                    }
+
                     val amount = returnMotion.update(now, held, physicallyBlocked)
                     val motion = GlassProjectionMath.onsetMotion(endpoint, entry) * amount
                     val finalTilt = tilt * motion
-                    val opacity = GlassProjectionMath.onsetOpacity(endpoint) * GlassFoldReturnMotion.coverage(amount)
+                    val opacity = if (waitingForCover) {
+                        0f
+                    } else {
+                        GlassProjectionMath.onsetOpacity(endpoint) * GlassFoldReturnMotion.coverage(amount)
+                    }
 
-                    screenFade.configure(c.openAngle, c.closeAngle)
-                    screenFade.update(now, rawAngle, inner, c.customSwitch && interactiveAllowed, held)
-                    val fadeActive = screenFade.active()
-                    val darkness = screenFade.darkness()
-
-                    val idle = idleGate.update(now, opacity > 0f, fadeActive, sceneChanged)
+                    val idle = idleGate.update(now, opacity > 0f, fadeActive || coverToken != 0L, sceneChanged)
                     if (idle) {
+                        setBlackoutVisible(false)
                         if (idleGate.clearFrame) {
                             drawGate.reset()
                             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
@@ -997,23 +1139,31 @@ internal object GlassProjectionHost {
                         )
                     }
 
+                    var consumedSource = sourceChanged
                     if (!sourceAttached) {
                         GLES20.glActiveTexture(GLES20.GL_TEXTURE7)
                         runCatching { surfaceTexture.updateTexImage() }
                         sourceReady.set(false)
+                        consumedSource = false
                         hasTexture = false
                         mirror.surface = inputSurface
                         sourceAttached = true
                     }
 
-                    val sourceChanged = sourceReady.getAndSet(false)
-                    if (sourceChanged) {
+                    if (consumedSource) {
                         GLES20.glActiveTexture(GLES20.GL_TEXTURE7)
                         surfaceTexture.updateTexImage()
                         surfaceTexture.getTransformMatrix(texMatrix)
                         hasTexture = true
                     }
                     if (!hasTexture) {
+                        // 等待新画面期间如果正在切屏黑底，直接画纯黑帧并继续等待源帧
+                        if (darkness > 0.999f) {
+                            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                            GLES20.glClearColor(0f, 0f, 0f, 1f)
+                            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                            EGL14.eglSwapBuffers(eglDisplay, eglWindow)
+                        }
                         awaitWake(observedWake, 8L)
                         continue
                     }
@@ -1024,7 +1174,7 @@ internal object GlassProjectionHost {
                     val strength = (c.blurPercent / 100f).coerceIn(0f, 2f)
 
                     if (!drawGate.draw(
-                            sourceChanged, sceneChanged,
+                            consumedSource, sceneChanged || coverReady,
                             sw, sh, turn, inner, fadeActive,
                             finalTilt, crop, opacity, darkness, strength,
                         )
@@ -1033,7 +1183,7 @@ internal object GlassProjectionHost {
                         continue
                     }
 
-                    if (sourceChanged || sourceGeomKey != pyramidGeometry) {
+                    if (consumedSource || sourceGeomKey != pyramidGeometry) {
                         pyramid.update(oesTex, texMatrix, sw, sh, turn)
                         pyramid.bind(program, bufferSize, bufferSize)
                         pyramidGeometry = sourceGeomKey
@@ -1055,6 +1205,9 @@ internal object GlassProjectionHost {
                     if (!EGL14.eglSwapBuffers(eglDisplay, eglWindow)) {
                         HookRuntime.log("GLASS eglSwapBuffers 失败，等待下次 surface 恢复")
                         awaitWake(observedWake, 50L)
+                    } else if (coverReady && coverToken != 0L) {
+                        // 首帧已画在黑底之上，通知 ScreenFade 启动 160ms 平滑渐亮
+                        screenFade.contentReady(coverToken, now)
                     }
                 }
             } catch (t: Throwable) {

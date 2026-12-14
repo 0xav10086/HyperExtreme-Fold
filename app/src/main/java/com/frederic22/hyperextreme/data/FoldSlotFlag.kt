@@ -56,6 +56,13 @@ internal object FoldSlotFlag {
                 if (item.kind != DynamicKind.FOLD_VIDEO) return null
                 "fold|${item.id}|${item.imageVer}"
             }
+            FoldSlotEffect.ORIENTATION -> {
+                // 方向壁纸仅支持内屏（1.1.4）。
+                if (!slot.isInner) return null
+                val item = DynamicStore.load(ctx, state.dynamicId.orEmpty()) ?: return null
+                if (item.kind != DynamicKind.ORIENTATION) return null
+                "orient|${item.id}|${item.imageVer}"
+            }
         }
     }
 

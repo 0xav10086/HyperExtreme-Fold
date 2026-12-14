@@ -308,6 +308,7 @@ internal fun MaskDetailScreen(page: DetailPage, onClose: () -> Unit) {
                     DetailPage.AliveWallpaper -> "Alive壁纸"
                     DetailPage.StaticWallpaper -> "静态壁纸"
                     DetailPage.FoldDynamic -> "折叠动态壁纸"
+                    DetailPage.OrientationWallpaper -> "方向壁纸"
                     DetailPage.SystemUi -> "系统界面"
                     DetailPage.LogoAdjust -> "设置"
                     DetailPage.Licenses -> "第三方许可证"
@@ -389,6 +390,7 @@ internal fun MaskDetailScreen(page: DetailPage, onClose: () -> Unit) {
                     // 「静态壁纸」（2026-12-12）：折叠屏四槽位的静态图配置，与 FoldWallpaper 分离。
                     DetailPage.StaticWallpaper -> StaticWallpaperDetail()
                     DetailPage.FoldDynamic -> FoldDynamicDetail()
+                    DetailPage.OrientationWallpaper -> OrientationWallpaperDetail()
                     DetailPage.SystemUi -> SystemUiDetail(state)
                     DetailPage.LogoAdjust -> LogoAdjustDetail(state)
                     DetailPage.Licenses -> LicensesDetail()

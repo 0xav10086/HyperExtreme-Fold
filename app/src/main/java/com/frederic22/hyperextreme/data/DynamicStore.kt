@@ -13,6 +13,7 @@ package com.frederic22.hyperextreme.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -20,12 +21,14 @@ import android.util.Log
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** 动态壁纸类型；1.1.3 只有折叠动态，后续方向 / 滚动复用同一套存储。 */
+/** 动态壁纸类型；1.1.3 折叠动态，1.1.4 方向壁纸，后续滚动复用同一套存储。 */
 enum class DynamicKind(val id: String) {
     FOLD_VIDEO("fold"),
+    ORIENTATION("orient"),
 }
 
 /**
@@ -73,13 +76,37 @@ internal data class DynamicItem(
     val preview: File?,
     val createdAt: Long,
     val quality: DynamicQuality = DynamicQuality.SCREEN,
+    /** 方向壁纸已配置的方向位图（bit0=竖屏0° / bit1=横屏左90° / bit2=倒置180° / bit3=横屏右270°）。 */
+    val orientMask: Int = 0,
+    /** 方向壁纸切换淡化时长（ms，默认 300）。 */
+    val fadeMs: Int = DynamicStore.FADE_NORMAL,
+    /** 方向壁纸触发方式：true = 随手持重力姿态，false = 仅随系统屏幕旋转。 */
+    val followSensor: Boolean = true,
 ) {
     /** 换素材不改 id：渲染器靠这个版本串判断要不要重载。 */
     val imageVer: String
-        get() = listOf(id, frameCount, frameWidth, frameHeight, angleStart, angleEnd, stiffness, createdAt)
-            .joinToString("|").hashCode().toUInt().toString(16)
+        get() = listOf(
+            id, frameCount, frameWidth, frameHeight, angleStart, angleEnd, stiffness,
+            orientMask, fadeMs, followSensor, createdAt,
+        ).joinToString("|").hashCode().toUInt().toString(16)
 
-    val usable: Boolean get() = frameCount > 0 && frameFile(0)?.isFile == true
+    val usable: Boolean
+        get() = when (kind) {
+            DynamicKind.FOLD_VIDEO -> frameCount > 0 && frameFile(0)?.isFile == true
+            DynamicKind.ORIENTATION -> orientMask != 0 &&
+                (0..3).any { hasOrientDir(it) && frameFile(it)?.isFile == true }
+        }
+
+    fun hasOrientDir(dirIndex: Int): Boolean = dirIndex in 0..3 && (orientMask and (1 shl dirIndex)) != 0
+
+    val orientDirCount: Int get() = (0..3).count { hasOrientDir(it) }
+
+    fun firstOrientFile(): File? {
+        for (i in 0..3) {
+            if (hasOrientDir(i)) frameFile(i)?.takeIf { it.isFile }?.let { return it }
+        }
+        return preview
+    }
 
     fun frameFile(index: Int): File? {
         if (index < 0 || index >= frameCount) return null
@@ -103,6 +130,20 @@ internal object DynamicStore {
     const val STIFFNESS_SOFT = 120
     const val STIFFNESS_NORMAL = 200
     const val STIFFNESS_FAST = 320
+
+    /** 方向壁纸过渡时长档位（ms）。 */
+    const val FADE_FAST = 180
+    const val FADE_NORMAL = 300
+    const val FADE_SOFT = 450
+
+    val ORIENT_DIR_NAMES = listOf("竖屏 0°", "横屏左 90°", "竖屏倒置 180°", "横屏右 270°")
+    val ORIENT_DIR_SHORT = listOf("竖", "左横", "倒竖", "右横")
+
+    fun orientSummary(item: DynamicItem): String {
+        val dirs = (0..3).filter { item.hasOrientDir(it) }.joinToString("/") { ORIENT_DIR_SHORT[it] }
+        val mode = if (item.followSensor) "随姿态" else "随旋转"
+        return "${item.orientDirCount} 向（$dirs）· $mode · ${item.fadeMs}ms"
+    }
 
     fun root(ctx: Context): File = File(ctx.filesDir, ROOT)
 
@@ -160,6 +201,9 @@ internal object DynamicStore {
             preview = File(dir, PREVIEW).takeIf { it.isFile },
             createdAt = o.optLong("createdAt", dir.name.toLongOrNull() ?: 0L),
             quality = quality,
+            orientMask = o.optInt("orientMask", 0),
+            fadeMs = o.optInt("fadeMs", FADE_NORMAL).coerceIn(100, 1000),
+            followSensor = o.optBoolean("followSensor", true),
         )
         if (!item.usable) return null
         item
@@ -345,6 +389,211 @@ internal object DynamicStore {
         } finally {
             runCatching { retriever.release() }
         }
+    }
+
+    /**
+     * 创建一套「方向壁纸」（1.1.4，仅内屏，IO 线程调用）。
+     *
+     * @param uris 长度为 4 的数组，下标对应 `0=竖屏0° / 1=横屏左90° / 2=竖屏倒置180° / 3=横屏右270°`，
+     *             允许留空（至少需选 1 张；未配置的方向运行时自动按就近方向回退）。
+     */
+    fun createOrientation(
+        ctx: Context,
+        uris: Array<Uri?>,
+        fadeMs: Int = FADE_NORMAL,
+        followSensor: Boolean = true,
+    ): DynamicItem {
+        require(uris.size == 4) { "方向壁纸必须包含 4 个方向槽" }
+        require(uris.any { it != null }) { "请至少为一个方向选择壁纸" }
+
+        val innerW = FoldSlot.INNER_LOCK.targetWidth   // 1916
+        val innerH = FoldSlot.INNER_LOCK.targetHeight  // 2160
+        val id = newId(ctx)
+        val tmp = File(root(ctx), ".tmp_$id")
+        val framesDir = File(tmp, DynamicItem.FRAMES)
+        if (!framesDir.mkdirs()) throw IllegalStateException("无法创建方向壁纸目录")
+
+        var preview: Bitmap? = null
+        var mask = 0
+        try {
+            for (dirIdx in 0..3) {
+                val uri = uris[dirIdx] ?: continue
+                val targetW = if (dirIdx % 2 == 0) innerW else innerH
+                val targetH = if (dirIdx % 2 == 0) innerH else innerW
+                val raw = decodeImageRespectExif(ctx, uri, max(targetW, targetH))
+                    ?: throw IllegalStateException("无法读取「${ORIENT_DIR_NAMES[dirIdx]}」所选图片")
+                var cropped: Bitmap? = null
+                try {
+                    cropped = scaleAndCropCover(raw, targetW, targetH)
+                    writeJpeg(cropped, File(framesDir, String.format("f_%03d.jpg", dirIdx)), 92)
+                    mask = mask or (1 shl dirIdx)
+                    if (preview == null) {
+                        preview = scaleShortSide(cropped, 540)
+                    }
+                } finally {
+                    if (cropped != null && cropped !== raw) cropped.recycle()
+                    raw.recycle()
+                }
+            }
+            if (mask == 0) throw IllegalStateException("没有成功导入任何方向图片")
+            preview?.let { writeJpeg(it, File(tmp, PREVIEW), 88) }
+            val createdAt = System.currentTimeMillis()
+            File(tmp, META).writeText(
+                JSONObject().apply {
+                    put("version", META_VERSION)
+                    put("id", id)
+                    put("kind", DynamicKind.ORIENTATION.id)
+                    put("frames", 4)
+                    put("frameWidth", innerW)
+                    put("frameHeight", innerH)
+                    put("orientMask", mask)
+                    put("fadeMs", fadeMs.coerceIn(100, 1000))
+                    put("followSensor", followSensor)
+                    put("createdAt", createdAt)
+                }.toString(),
+            )
+            val finalDir = File(root(ctx), id)
+            if (!tmp.renameTo(finalDir)) {
+                if (!tmp.copyRecursively(finalDir, overwrite = true)) {
+                    throw IllegalStateException("方向壁纸落盘失败")
+                }
+                tmp.deleteRecursively()
+            }
+            return load(finalDir) ?: throw IllegalStateException("方向壁纸写入后读不出来")
+        } finally {
+            preview?.recycle()
+            if (tmp.exists()) tmp.deleteRecursively()
+        }
+    }
+
+    /**
+     * 原地修改一套已保存的「方向壁纸」（保留原 id，刷新 imageVer；IO 线程调用）。
+     *
+     * @param existing    原套图
+     * @param keepFiles   长度 4：若对应方向未选新图且原文件保留，传原 File；若被清除则传 null
+     * @param newUris     长度 4：用户新选的图（优先于 keepFiles）
+     */
+    fun updateOrientation(
+        ctx: Context,
+        existing: DynamicItem,
+        keepFiles: Array<File?>,
+        newUris: Array<Uri?>,
+        fadeMs: Int = FADE_NORMAL,
+        followSensor: Boolean = true,
+    ): DynamicItem {
+        require(keepFiles.size == 4 && newUris.size == 4) { "方向壁纸必须包含 4 个方向槽" }
+        require((0..3).any { newUris[it] != null || keepFiles[it]?.isFile == true }) {
+            "请至少保留或选择一张方向壁纸"
+        }
+
+        val innerW = FoldSlot.INNER_LOCK.targetWidth
+        val innerH = FoldSlot.INNER_LOCK.targetHeight
+        val id = existing.id
+        val tmp = File(root(ctx), ".tmp_edit_${id}_${System.currentTimeMillis()}")
+        val framesDir = File(tmp, DynamicItem.FRAMES)
+        if (!framesDir.mkdirs()) throw IllegalStateException("无法创建方向壁纸临时目录")
+
+        var preview: Bitmap? = null
+        var mask = 0
+        try {
+            for (dirIdx in 0..3) {
+                val outFile = File(framesDir, String.format("f_%03d.jpg", dirIdx))
+                val uri = newUris[dirIdx]
+                val kept = keepFiles[dirIdx]?.takeIf { it.isFile }
+                if (uri != null) {
+                    val targetW = if (dirIdx % 2 == 0) innerW else innerH
+                    val targetH = if (dirIdx % 2 == 0) innerH else innerW
+                    val raw = decodeImageRespectExif(ctx, uri, max(targetW, targetH))
+                        ?: throw IllegalStateException("无法读取「${ORIENT_DIR_NAMES[dirIdx]}」所选图片")
+                    var cropped: Bitmap? = null
+                    try {
+                        cropped = scaleAndCropCover(raw, targetW, targetH)
+                        writeJpeg(cropped, outFile, 92)
+                        mask = mask or (1 shl dirIdx)
+                        if (preview == null) preview = scaleShortSide(cropped, 540)
+                    } finally {
+                        if (cropped != null && cropped !== raw) cropped.recycle()
+                        raw.recycle()
+                    }
+                } else if (kept != null) {
+                    kept.copyTo(outFile, overwrite = true)
+                    mask = mask or (1 shl dirIdx)
+                    if (preview == null) {
+                        val bmp = BitmapFactory.decodeFile(outFile.absolutePath)
+                        if (bmp != null) {
+                            preview = scaleShortSide(bmp, 540)
+                            bmp.recycle()
+                        }
+                    }
+                }
+            }
+            if (mask == 0) throw IllegalStateException("没有成功保存任何方向图片")
+            preview?.let { writeJpeg(it, File(tmp, PREVIEW), 88) }
+            val updatedAt = System.currentTimeMillis()
+            File(tmp, META).writeText(
+                JSONObject().apply {
+                    put("version", META_VERSION)
+                    put("id", id)
+                    put("kind", DynamicKind.ORIENTATION.id)
+                    put("frames", 4)
+                    put("frameWidth", innerW)
+                    put("frameHeight", innerH)
+                    put("orientMask", mask)
+                    put("fadeMs", fadeMs.coerceIn(100, 1000))
+                    put("followSensor", followSensor)
+                    put("createdAt", updatedAt)
+                }.toString(),
+            )
+            val finalDir = existing.dir
+            val backup = File(root(ctx), ".bak_${id}_${System.currentTimeMillis()}")
+            if (finalDir.exists() && !finalDir.renameTo(backup)) {
+                throw IllegalStateException("替换原方向套图目录失败")
+            }
+            val ok = tmp.renameTo(finalDir) || run {
+                val copied = tmp.copyRecursively(finalDir, overwrite = true)
+                if (copied) tmp.deleteRecursively()
+                copied
+            }
+            if (!ok) {
+                if (backup.exists()) backup.renameTo(finalDir)
+                throw IllegalStateException("写入修改后的方向套图失败")
+            }
+            if (backup.exists()) backup.deleteRecursively()
+            return load(finalDir) ?: throw IllegalStateException("修改后的方向套图读不出来")
+        } finally {
+            preview?.recycle()
+            if (tmp.exists()) tmp.deleteRecursively()
+        }
+    }
+
+    private fun decodeImageRespectExif(ctx: Context, uri: Uri, maxTargetEdge: Int): Bitmap? = runCatching {
+        val src = ImageDecoder.createSource(ctx.contentResolver, uri)
+        ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val longest = max(info.size.width, info.size.height).coerceAtLeast(1)
+            val maxDecode = (maxTargetEdge * 1.5f).roundToInt().coerceAtLeast(2200)
+            if (longest > maxDecode) {
+                val scale = maxDecode.toFloat() / longest
+                decoder.setTargetSize(
+                    (info.size.width * scale).roundToInt().coerceAtLeast(1),
+                    (info.size.height * scale).roundToInt().coerceAtLeast(1),
+                )
+            }
+        }
+    }.getOrNull()
+
+    private fun scaleAndCropCover(src: Bitmap, targetW: Int, targetH: Int): Bitmap {
+        val scale = max(targetW.toFloat() / src.width.coerceAtLeast(1), targetH.toFloat() / src.height.coerceAtLeast(1))
+        val scaledW = (src.width * scale).roundToInt().coerceAtLeast(targetW)
+        val scaledH = (src.height * scale).roundToInt().coerceAtLeast(targetH)
+        val scaled = if (scaledW == src.width && scaledH == src.height) {
+            src
+        } else {
+            Bitmap.createScaledBitmap(src, scaledW, scaledH, true)
+        }
+        val out = cropCover(scaled, targetW, targetH)
+        if (scaled !== src && scaled !== out) scaled.recycle()
+        return out
     }
 
     private fun extractFrame(

@@ -47,8 +47,8 @@ android {
         applicationId = "io.github.bemlyav86happy.hyperextreme.fold"
         minSdk = 33
         targetSdk = 37
-        versionCode = 15
-        versionName = "1.1.3.6"
+        versionCode = 16
+        versionName = "1.1.4"
 
         ndk {
             abiFilters += "arm64-v8a"

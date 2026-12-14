@@ -32,6 +32,7 @@ internal object FoldEffectRouter {
             var lastSpec: String? = null
             var lastAliveGlobal = false
             var lastDynamicGlobal = false
+            var lastOrientGlobal = false
             var lastGen = ""
             var lastWpPid = 0
             var lastScreenSize = ""
@@ -56,6 +57,7 @@ internal object FoldEffectRouter {
                             lastScreenSize = ""
                             lastAliveGlobal = false
                             lastDynamicGlobal = false
+                            lastOrientGlobal = false
                         }
                         continue
                     }
@@ -89,6 +91,10 @@ internal object FoldEffectRouter {
                             log("检测到内屏旋转尺寸变化（$lastScreenSize → $curScreenSize）→ 通知光栅原地重建画布")
                             RasterRenderer.onDisplaySizeChanged()
                             lastScreenSize = curScreenSize
+                        } else if (spec.startsWith("orient|")) {
+                            log("检测到内屏旋转尺寸变化（$lastScreenSize → $curScreenSize）→ 通知方向壁纸原地重建画布")
+                            OrientationRenderer.onDisplaySizeChanged()
+                            lastScreenSize = curScreenSize
                         } else if (spec.startsWith("alive|") || spec.startsWith("spatial|") || spec.startsWith("fold|")) {
                             log("检测到内屏旋转尺寸变化（$lastScreenSize → $curScreenSize）→ 按新尺寸重挂（${slot.key}）")
                             forceRestart = true
@@ -109,6 +115,14 @@ internal object FoldEffectRouter {
                                         else -> MaskPrefs.SPATIAL_SCOPE_DESKTOP
                                     }
                                     !DynamicRenderer.isHealthy(expected)
+                                }
+                                spec.startsWith("orient|") -> {
+                                    val expected = when {
+                                        lastOrientGlobal -> MaskPrefs.SPATIAL_SCOPE_GLOBAL
+                                        slot.isLock -> MaskPrefs.SPATIAL_SCOPE_LOCK
+                                        else -> MaskPrefs.SPATIAL_SCOPE_DESKTOP
+                                    }
+                                    !OrientationRenderer.isHealthy(expected)
                                 }
                                 spec.startsWith("alive|") -> {
                                     val expected = when {
@@ -146,6 +160,14 @@ internal object FoldEffectRouter {
                         lastSlot == sibling.key &&
                         dynamicIdentity(lastSpec.orEmpty()) == dynIdentity &&
                         DynamicRenderer.isHealthy(MaskPrefs.SPATIAL_SCOPE_GLOBAL)
+                    // 方向壁纸同理：内屏锁屏+桌面选同一套时一次挂两层，解锁无缝复用。
+                    val orientId = orientIdentity(spec)
+                    val sameOrientPair = orientId != null &&
+                        orientId == orientIdentity(siblingSpec)
+                    val reuseOrient = !forceRestart && sameOrientPair && lastOrientGlobal &&
+                        lastSlot == sibling.key &&
+                        orientIdentity(lastSpec.orEmpty()) == orientId &&
+                        OrientationRenderer.isHealthy(MaskPrefs.SPATIAL_SCOPE_GLOBAL)
                     log("可见槽位=${slot.key} 规格=$spec（旧=${lastSlot}/${lastSpec}）")
                     if (reuseGlobal) {
                         setProp(
@@ -157,6 +179,7 @@ internal object FoldEffectRouter {
                         lastSpec = spec
                         lastScreenSize = curScreenSize
                         lastDynamicGlobal = false
+                        lastOrientGlobal = false
                         continue
                     }
                     if (reuseDynamic) {
@@ -165,6 +188,16 @@ internal object FoldEffectRouter {
                         lastSpec = spec
                         lastScreenSize = curScreenSize
                         lastAliveGlobal = false
+                        lastOrientGlobal = false
+                        continue
+                    }
+                    if (reuseOrient) {
+                        log("复用全局方向壁纸链（${slot.key} ↔ ${sibling.key}，不重启渲染器）")
+                        lastSlot = slot.key
+                        lastSpec = spec
+                        lastScreenSize = curScreenSize
+                        lastAliveGlobal = false
+                        lastDynamicGlobal = false
                         continue
                     }
                     stopAll(ctx, release = false, bumpStops = forceRestart)
@@ -174,12 +207,14 @@ internal object FoldEffectRouter {
                         spec,
                         forceGlobalAlive = sameAlivePair,
                         forceGlobalDynamic = sameDynamicPair,
+                        forceGlobalOrient = sameOrientPair,
                     )
                     lastSlot = slot.key
                     lastSpec = spec
                     lastScreenSize = curScreenSize
                     lastAliveGlobal = sameAlivePair
                     lastDynamicGlobal = sameDynamicPair
+                    lastOrientGlobal = sameOrientPair
                     lastHealthCheckAt = SystemClock.elapsedRealtime()
                 } catch (t: Throwable) {
                     log("异常：${t.javaClass.simpleName}: ${t.message}")
@@ -213,6 +248,15 @@ internal object FoldEffectRouter {
         return "fold|$id|${p.getOrNull(2).orEmpty()}"
     }
 
+    /** 方向壁纸规格的身份（orient|id|ver）；其它返回 null。 */
+    private fun orientIdentity(spec: String): String? {
+        val p = spec.split('|')
+        if (p.firstOrNull() != "orient") return null
+        val id = p.getOrNull(1).orEmpty()
+        if (id.isEmpty()) return null
+        return "orient|$id|${p.getOrNull(2).orEmpty()}"
+    }
+
     /** Alive 规格是否带锁屏景深。 */
     private fun aliveDepth(spec: String): Boolean {
         val p = spec.split('|')
@@ -243,8 +287,9 @@ internal object FoldEffectRouter {
             setProp(HookWallpaperControl.Chain.SPATIAL.stopProperty, stamp)
             setProp(HookWallpaperControl.Chain.ALIVE.stopProperty, stamp)
         }
-        // 折叠动态不是属性驱动的常驻链：直接释放 GL 层与传感器。
+        // 折叠动态与方向壁纸直接释放 GL 层与传感器。
         DynamicRenderer.stop()
+        OrientationRenderer.stop()
         wakePolls()
     }
 
@@ -258,6 +303,7 @@ internal object FoldEffectRouter {
         spec: String,
         forceGlobalAlive: Boolean = false,
         forceGlobalDynamic: Boolean = false,
+        forceGlobalOrient: Boolean = false,
     ) {
         val parts = spec.split('|')
         when (parts.firstOrNull()) {
@@ -270,8 +316,31 @@ internal object FoldEffectRouter {
             "spatial" -> startSpatial(slot, parts)
             "alive" -> startAlive(slot, parts, forceGlobalAlive)
             "fold" -> startFoldDynamic(ctx, slot, parts, forceGlobalDynamic)
+            "orient" -> startOrientation(ctx, slot, parts, forceGlobalOrient)
             else -> Unit
         }
+    }
+
+    private fun startOrientation(
+        ctx: Context,
+        slot: FoldSlot,
+        p: List<String>,
+        forceGlobal: Boolean,
+    ) {
+        if (!slot.isInner) {
+            log("方向壁纸仅支持内屏，忽略槽位=${slot.key}")
+            return
+        }
+        val id = p.getOrNull(1).orEmpty()
+        if (id.isEmpty()) return
+        val scope = when {
+            forceGlobal -> MaskPrefs.SPATIAL_SCOPE_GLOBAL
+            slot.isLock -> MaskPrefs.SPATIAL_SCOPE_LOCK
+            else -> MaskPrefs.SPATIAL_SCOPE_DESKTOP
+        }
+        clearHeavy(stopOrient = false)
+        OrientationRenderer.start(ctx, id, scope, displayId = 0, sourceSlot = slot.key)
+        log("启动方向壁纸槽位=${slot.key} id=$id scope=$scope")
     }
 
     private fun startFoldDynamic(
@@ -367,11 +436,12 @@ internal object FoldEffectRouter {
         )
     }
 
-    private fun clearHeavy(stopDynamic: Boolean = true) {
+    private fun clearHeavy(stopDynamic: Boolean = true, stopOrient: Boolean = true) {
         setProp(RasterFlag.PROP_ACTIVE, "0")
         setProp(SpatialFlag.PROP_ACTIVE, "0")
         setProp(AliveFlag.PROP_ACTIVE, "0")
         if (stopDynamic) DynamicRenderer.stop()
+        if (stopOrient) OrientationRenderer.stop()
     }
 
     /**

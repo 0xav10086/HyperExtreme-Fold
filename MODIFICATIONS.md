@@ -615,6 +615,21 @@ SurfaceFlinger 与 `MiuiKeyguardPictorialWallpaper` 实机排查定位到根因�
 - **主页保持深色模式 + 实时液态玻璃底栏 + miuix 0.9.5-rc06**：升级 `gradle/libs.versions.toml` 的 `miuix` 至 `0.9.5-rc06`，合入 `keepHomeDark` 开关、`MainActivity.kt` 状态栏适配、`RealtimeGlassNavigationBar.kt` 与 `rememberLayerBackdrop(onDrawUnderlay=...)` 迁移。
 - **跳过未合并**：`hook/AodBlur.kt`（HyperOS 3 不支持窗口级 AOD 模糊，保留本 fork 的 `SDK_INT < 37` 跳过逻辑）、上游 `versionCode/versionName`（本 fork 升至 `1.1.3.6` / versionCode `15`）。
 
+### 阶段 31：玻璃投影第 2 期切屏黑底渐亮 + `1.1.4` 方向壁纸（2026-12-14）
+
+- **玻璃投影第 2 期（切屏渐暗 / 独立黑底 / 布局就绪门控 / 平滑渐亮）**：
+  - `hook/GlassProjectionMath.kt`：为 `GlassScreenFade` 补齐 `token` / `backing` / `contentReady()` 令牌机制，新增 `GlassCoverLayoutReady`（要求目标屏 `STATE_ON` + 尺寸有效 + 至少 2 帧新鲜镜像 + 最小沉降时间：内屏 120ms / 外屏 450ms，上限 900ms 兜底）。
+  - `hook/GlassProjectionHost.kt`：挂载 1×1 不透明黑底层 `he-glass-blackout`（位于 `SurfaceView` 正下方 `relativeLayer=-1`，带 `setSkipScreenshot(true)` 与 `setTrustedOverlay(true)`），切屏前后由黑底兜住面板重排瞬间，首帧就绪后 160ms 平滑渐亮；灭屏/空闲/停止自动隐藏并释放。
+- **`1.1.4` 方向壁纸（仅内屏）**：
+  - `data/DynamicStore.kt`：新增 `DynamicKind.ORIENTATION("orient")`、`orientMask/fadeMs/followSensor` 元数据与 `createOrientation()`（4 方向按内屏竖/横比例 cover 裁切，复用 `frames/f_000..003.jpg` 与 `MaskProvider` 通道）。
+  - `hook/OrientationRenderer.kt`（新增）：4 纹理一次性上传 GPU（未配方向就近回退）、重力/加速度传感器四方向检测（平放过滤 `>= 3.5 m/s²` + ±15° 滞回 + 180ms 防抖）或系统旋转模式、平滑交叉淡化与内屏竖↔横旋转零闪烁原子重建画布。
+  - `ui/OrientationWallpaperDetail.kt`（新增）、`data/FoldControl.kt`、`data/FoldSlotFlag.kt`、`data/FoldFallback.kt`、`hook/FoldEffectRouter.kt`、`ui/FoldWallpaperDetail.kt`、`ui/MaskSwapScreen.kt`、`ui/MaskDetailActivity.kt`、`ui/MaskTabs.kt`：完整接入「功能 → 方向壁纸」与「折叠屏四壁纸」内屏槽位分配、双槽全局复用及兜底封面。
+  - **1.1.4 体验修复**：
+    - `ui/MaskTabs.kt`、`res/drawable-nodpi/profile_photo.jpg`：关于页顶栏 `"FOLD"` 同步添加与 `"HyperExtreme"` 一致的滚动透明/缩放 `graphicsLayer` 动画；维护者头像替换为 `0xav10086` GitHub 头像；上游卡片下方新增「特别感谢：GlassProjection（spideytznn）」链接行。
+    - `data/DynamicStore.kt`、`ui/OrientationWallpaperDetail.kt`：新增 `updateOrientation()`，已保存方向壁纸卡片展示 4 方向缩略图条并支持原地编辑与更新。
+    - `hook/OrientationRenderer.kt`：开启自动旋转与重力跟随并切至 180° 倒置时，通过 `IWindowManager.freezeDisplayRotation(0, ROTATION_180)` 同步倒转系统桌面与状态栏（离开/灭屏/停用时 `thawDisplayRotation` 还原自由旋转）；同时补齐 `uRotA/uRotB` 相对旋转校正，确保自动旋转关闭或任意物理朝向下壁纸内容始终正立。
+  - `app/build.gradle.kts`、`hook/HookEntry.kt`、`README.md`：版本升至 **`1.1.4`（versionCode `16`）**。
+
 未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、既有上游 `OpenSourceLicenses` 与 `MIT_License.md` 原条目、`proguard-rules.pro`、`META-INF/xposed/*`。
 
 

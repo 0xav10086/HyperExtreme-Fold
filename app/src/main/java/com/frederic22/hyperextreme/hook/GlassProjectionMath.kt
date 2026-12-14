@@ -343,7 +343,7 @@ internal class GlassFoldReturnMotion {
     }
 }
 
-/** Angle-led pre-switch dim, bounded wait during panel handoff, then smooth reveal. */
+/** Angle-led pre-switch dim, blackout backing, layout-gated wait, then smooth reveal. */
 internal class GlassScreenFade {
     private var phase = IDLE
     private var direction = 0
@@ -354,7 +354,10 @@ internal class GlassScreenFade {
     private var cancelFrom = 0f
     private var initialized = false
     private var previousInner = false
+    private var backing = false
     private var targetInner = false
+    private var serial = 0L
+    private var token = 0L
     private var switchedAt = 0L
     private var phaseAt = 0L
     private var crossedAt = -1L
@@ -410,6 +413,7 @@ internal class GlassScreenFade {
         if (!enabled || !angle.isFinite()) {
             phase = IDLE
             dark = 0f
+            backing = false
             direction = 0
             extreme = Float.NaN
             return
@@ -417,15 +421,17 @@ internal class GlassScreenFade {
         track(angle)
         if (switched) {
             phase = WAIT
+            token = ++serial
             switchedAt = now
             phaseAt = now
             dark = 1f
+            backing = true
             crossedAt = -1L
         }
         if (phase == WAIT) {
             dark = 1f
-            // Reveal after brief layout settle (160ms on same-process SystemUI overlay, max 900ms)
-            if (now - switchedAt >= WAIT_SETTLE_MS) {
+            backing = true
+            if (now - switchedAt >= MAX_WAIT_MS) {
                 phase = REVEAL
                 phaseAt = now
             } else {
@@ -437,6 +443,7 @@ internal class GlassScreenFade {
             if (dark <= 0f) {
                 dark = 0f
                 phase = IDLE
+                backing = false
             } else {
                 return
             }
@@ -447,6 +454,7 @@ internal class GlassScreenFade {
             if (dark <= 0f) {
                 dark = 0f
                 phase = IDLE
+                backing = false
             } else {
                 return
             }
@@ -468,6 +476,7 @@ internal class GlassScreenFade {
         }
         if (phase == APPROACH) {
             dark = GlassProjectionMath.smoothUnit(progress)
+            backing = dark >= 1f
             if (dark >= 1f) {
                 if (crossedAt < 0L) crossedAt = now
                 if (now - crossedAt >= MAX_WAIT_MS) {
@@ -482,14 +491,28 @@ internal class GlassScreenFade {
             }
         } else {
             dark = 0f
+            backing = false
         }
     }
 
+    fun token(): Long = if (phase == WAIT) token else 0L
+    fun startedAt(): Long = switchedAt
     fun darkness(): Float = dark
     fun active(): Boolean = phase != IDLE
+    fun backing(): Boolean = backing
+
+    fun contentReady(expected: Long, now: Long): Boolean {
+        if (phase != WAIT || token != expected) return false
+        phase = REVEAL
+        phaseAt = now
+        dark = 1f
+        return true
+    }
+
     fun reset() {
         phase = IDLE
         dark = 0f
+        backing = false
         direction = 0
         extreme = Float.NaN
         initialized = false
@@ -497,15 +520,60 @@ internal class GlassScreenFade {
 
     companion object {
         const val LEAD_DEGREES = 8f
-        const val WAIT_SETTLE_MS = 160L
-        const val REVEAL_MS = 120L
-        const val CANCEL_MS = 80L
+        const val REVEAL_MS = 160L
+        const val CANCEL_MS = 90L
         const val MAX_WAIT_MS = 900L
         private const val IDLE = 0
         private const val APPROACH = 1
         private const val WAIT = 2
         private const val REVEAL = 3
         private const val CANCEL = 4
+    }
+}
+
+/** Geometry and fresh-source heuristic; never mistakes a reused texture for post-switch readiness. */
+internal class GlassCoverLayoutReady {
+    private var token = 0L
+    private var stableAt = 0L
+    private var key = ""
+    private var freshFrames = 0
+    private var ready = false
+
+    fun update(
+        now: Long,
+        nextToken: Long,
+        started: Long,
+        geometry: String,
+        on: Boolean,
+        valid: Boolean,
+        fresh: Boolean,
+        minimumWait: Long,
+    ): Boolean {
+        if (nextToken == 0L) {
+            token = 0L
+            key = ""
+            freshFrames = 0
+            ready = false
+            return false
+        }
+        if (token != nextToken || key != geometry || !on || !valid) {
+            token = nextToken
+            key = geometry
+            stableAt = now
+            freshFrames = 0
+            ready = false
+        }
+        if (!on || !valid) return false
+        if (fresh) freshFrames++
+        ready = ready || (now - started >= minimumWait && now - stableAt >= 120L && freshFrames >= 2 && fresh)
+        return ready
+    }
+
+    fun reset() {
+        token = 0L
+        key = ""
+        freshFrames = 0
+        ready = false
     }
 }
 

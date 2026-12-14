@@ -60,6 +60,7 @@ internal object FoldFallback {
                 if (slot.isHome) it.desktopSource ?: it.coverFile else it.coverFile
             }
             FoldSlotEffect.FOLD_VIDEO -> foldFrameSource(ctx, state.dynamicId.orEmpty())
+            FoldSlotEffect.ORIENTATION -> orientFrameSource(ctx, state.dynamicId.orEmpty())
             FoldSlotEffect.SPATIAL -> spatialSource(ctx, state.spatialKey.orEmpty())
             FoldSlotEffect.RASTER -> rasterSource(ctx, state.rasterGroupId.orEmpty())
             FoldSlotEffect.PARALLAX -> parallaxSource(ctx, state.renderedPath)
@@ -158,6 +159,12 @@ internal object FoldFallback {
         if (item.kind != DynamicKind.FOLD_VIDEO) return null
         // 取中间帧：锁屏 / 桌面都可能是半开或全开，中间帧的观感最不突兀。
         return item.frameFile(item.frameCount / 2) ?: item.preview
+    }
+
+    private fun orientFrameSource(ctx: Context, id: String): File? {
+        val item = DynamicStore.load(ctx, id) ?: return null
+        if (item.kind != DynamicKind.ORIENTATION) return null
+        return item.firstOrientFile()
     }
 
     private fun spatialSource(ctx: Context, key: String): File? {

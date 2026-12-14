@@ -468,6 +468,12 @@ internal fun FunctionHome(onOpen: (DetailPage) -> Unit) {
             title = "折叠动态壁纸",
             onClick = { onOpen(DetailPage.FoldDynamic) },
         )
+        // 「方向壁纸」（1.1.4，2026-12-14, 0xav10086）：为内屏配置 4 个方向壁纸，随手持姿态/屏幕旋转平滑切换。
+        AppEntryCard(
+            packageName = MiuiWallpaperPackageName,
+            title = "方向壁纸",
+            onClick = { onOpen(DetailPage.OrientationWallpaper) },
+        )
         // 「折叠屏四壁纸」（2026-12-08, 0xav10086）：内屏/外屏 × 锁屏/桌面四张独立静态壁纸。
         // 与上面三条壁纸链互斥（同一时刻只允许一条生效）。
         AppEntryCard(
@@ -1750,6 +1756,9 @@ private val ForceToneOptionsShortcut =
 /** 上游作者入口 —— 关于页「上游：HyperExtreme（22Frederic）」credit 卡片跳这里。 */
 private const val UpstreamGithubUrl = "https://github.com/22Frederic/HyperExtreme"
 
+/** 特别感谢入口 —— 关于页「特别感谢：GlassProjection（spideytznn）」跳这里（2026-12-14）。 */
+private const val GlassProjectionGithubUrl = "https://github.com/spideytznn/GlassProjection"
+
 /** 上游作者的捐赠入口 —— 关于页「支持上游作者（爱发电）」卡点一下打开这个链接（2026-10-29）。 */
 private const val DonateUrl = "https://afdian.com/a/Frederic22"
 
@@ -2101,13 +2110,22 @@ internal fun AboutTab(
             )
             // 大标题是上游的「HyperExtreme」字标；本 fork 在下面补一个 FOLD 标识，
             // 避免关于页只显示上游名字（2026-12-13 用户反馈）。
+            // 必须与上方 HyperExtreme 字标使用同一套滚动渐隐/缩放曲线（0.20 → 0.35），
+            // 避免往下滑时 HyperExtreme 消失而 FOLD 仍留在顶部（2026-12-14 修复）。
             Text(
                 text = "FOLD",
                 color = MiuixTheme.colorScheme.primary,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 8.sp,
-                modifier = Modifier.padding(top = 2.dp),
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .graphicsLayer {
+                        val k = ((progress() - 0.20f) / 0.15f).coerceIn(0f, 1f)
+                        alpha = 1f - k
+                        scaleX = 1f - k * 0.05f
+                        scaleY = 1f - k * 0.05f
+                    },
             )
             Text(
                 text = appVersionLabel(context),
@@ -2178,6 +2196,12 @@ internal fun AboutTab(
                     summary = "github.com/22Frederic/HyperExtreme · 视觉素材来源",
                     endActions = { LinkArrow() },
                     onClick = { openUrl(context, UpstreamGithubUrl) },
+                )
+                BasicComponent(
+                    title = "特别感谢：GlassProjection（spideytznn）",
+                    summary = "github.com/spideytznn/GlassProjection · 玻璃投影算法参考",
+                    endActions = { LinkArrow() },
+                    onClick = { openUrl(context, GlassProjectionGithubUrl) },
                 )
             }
 

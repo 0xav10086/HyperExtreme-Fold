@@ -98,6 +98,7 @@ internal fun FoldWallpaperDetail(state: MaskUiState) {
     }
     var aliveCards by remember { mutableStateOf<List<AliveItem>>(emptyList()) }
     var dynamicItems by remember { mutableStateOf<List<DynamicItem>>(emptyList()) }
+    var orientItems by remember { mutableStateOf<List<DynamicItem>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
     var showConflict by remember { mutableStateOf(false) }
@@ -120,6 +121,9 @@ internal fun FoldWallpaperDetail(state: MaskUiState) {
         }
         dynamicItems = withContext(Dispatchers.IO) {
             DynamicStore.list(ctx, com.frederic22.hyperextreme.data.DynamicKind.FOLD_VIDEO)
+        }
+        orientItems = withContext(Dispatchers.IO) {
+            DynamicStore.list(ctx, com.frederic22.hyperextreme.data.DynamicKind.ORIENTATION)
         }
         enabled = prefs.foldActive
     }
@@ -186,10 +190,10 @@ internal fun FoldWallpaperDetail(state: MaskUiState) {
         } else {
             null
         }
-        val did = if (effect == FoldSlotEffect.FOLD_VIDEO) {
-            dynamicId ?: dynamicItems.firstOrNull()?.id
-        } else {
-            null
+        val did = when (effect) {
+            FoldSlotEffect.FOLD_VIDEO -> dynamicId ?: dynamicItems.firstOrNull()?.id
+            FoldSlotEffect.ORIENTATION -> dynamicId ?: orientItems.firstOrNull()?.id
+            else -> null
         }
         when (effect) {
             FoldSlotEffect.PARALLAX -> if (!FoldParallaxControl.isConfigured(ctx, slot)) {
@@ -265,6 +269,24 @@ internal fun FoldWallpaperDetail(state: MaskUiState) {
                 }
                 if (dynamicItems.none { it.id == did }) {
                     Toast.makeText(ctx, "折叠动态素材不存在，请重新导入", Toast.LENGTH_LONG).show()
+                    return
+                }
+            }
+            FoldSlotEffect.ORIENTATION -> {
+                if (!slot.isInner) {
+                    Toast.makeText(ctx, "方向壁纸只支持内屏锁屏 / 桌面槽位", Toast.LENGTH_LONG).show()
+                    return
+                }
+                if (did == null) {
+                    Toast.makeText(
+                        ctx,
+                        "请先在 功能 → 方向壁纸 创建一套四方向壁纸",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    return
+                }
+                if (orientItems.none { it.id == did }) {
+                    Toast.makeText(ctx, "方向壁纸套图不存在，请重新创建", Toast.LENGTH_LONG).show()
                     return
                 }
             }
@@ -372,6 +394,7 @@ internal fun FoldWallpaperDetail(state: MaskUiState) {
                 spatialCandidates = spatialCandidates,
                 aliveCards = aliveCards,
                 dynamicItems = dynamicItems,
+                orientItems = orientItems,
                 onSelectEffect = { effect ->
                     setSlotEffect(
                         slot,
@@ -379,7 +402,11 @@ internal fun FoldWallpaperDetail(state: MaskUiState) {
                         if (effect == FoldSlotEffect.RASTER) current.rasterGroupId else null,
                         if (effect == FoldSlotEffect.SPATIAL) current.spatialKey else null,
                         if (effect == FoldSlotEffect.ALIVE) current.aliveId else null,
-                        if (effect == FoldSlotEffect.FOLD_VIDEO) current.dynamicId else null,
+                        if (effect == FoldSlotEffect.FOLD_VIDEO || effect == FoldSlotEffect.ORIENTATION) {
+                            current.dynamicId
+                        } else {
+                            null
+                        },
                     )
                 },
                 onSelectSpatialKey = { key ->
@@ -393,6 +420,9 @@ internal fun FoldWallpaperDetail(state: MaskUiState) {
                 },
                 onSelectDynamicId = { id ->
                     setSlotEffect(slot, FoldSlotEffect.FOLD_VIDEO, null, null, null, id)
+                },
+                onSelectOrientId = { id ->
+                    setSlotEffect(slot, FoldSlotEffect.ORIENTATION, null, null, null, id)
                 },
             )
         }
@@ -488,15 +518,17 @@ private fun FoldSlotCard(
     spatialCandidates: List<SpatialDepth.SpatialCandidate>,
     aliveCards: List<AliveItem>,
     dynamicItems: List<DynamicItem>,
+    orientItems: List<DynamicItem>,
     onSelectEffect: (FoldSlotEffect) -> Unit,
     onSelectSpatialKey: (String) -> Unit,
     onSelectAliveId: (String) -> Unit,
     onSelectRasterGroup: (String) -> Unit,
     onSelectDynamicId: (String) -> Unit,
+    onSelectOrientId: (String) -> Unit,
 ) {
     val ctx = LocalContext.current
     val haptic = rememberClickHaptic()
-    // 折叠动态只允许内屏；外屏槽位不显示这个选项（2026-12-13）。
+    // 折叠动态与方向壁纸只允许内屏；外屏槽位不显示这两个选项。
     val effectOptions = if (slot.isInner) {
         listOf(
             FoldSlotEffect.NONE,
@@ -505,6 +537,7 @@ private fun FoldSlotCard(
             FoldSlotEffect.RASTER,
             FoldSlotEffect.ALIVE,
             FoldSlotEffect.FOLD_VIDEO,
+            FoldSlotEffect.ORIENTATION,
         )
     } else {
         listOf(
@@ -523,6 +556,7 @@ private fun FoldSlotCard(
             FoldSlotEffect.RASTER -> "光栅壁纸"
             FoldSlotEffect.ALIVE -> "Alive壁纸"
             FoldSlotEffect.FOLD_VIDEO -> "折叠动态壁纸"
+            FoldSlotEffect.ORIENTATION -> "方向壁纸"
         }
     }
     val effectIndex = effectOptions.indexOf(state.effect).coerceAtLeast(0)
@@ -530,11 +564,13 @@ private fun FoldSlotCard(
     val spatialIndex = spatialCandidates.indexOfFirst { it.key == state.spatialKey }
     val aliveIndex = aliveCards.indexOfFirst { it.id == state.aliveId }
     val dynamicIndex = dynamicItems.indexOfFirst { it.id == state.dynamicId }
+    val orientIndex = orientItems.indexOfFirst { it.id == state.dynamicId }
     val isStatic = state.effect == FoldSlotEffect.NONE
     val rasterGroup = rasterGroups.getOrNull(groupIndex)
     val spatialCandidate = spatialCandidates.getOrNull(spatialIndex)
     val aliveItem = aliveCards.getOrNull(aliveIndex)
     val dynamicItem = dynamicItems.getOrNull(dynamicIndex)
+    val orientItem = orientItems.getOrNull(orientIndex)
     val parallaxBg = MaskStore.parallaxFile(ctx).takeIf { it.isFile }
     val previewPath = when (state.effect) {
         FoldSlotEffect.NONE -> state.renderedPath
@@ -547,6 +583,7 @@ private fun FoldSlotCard(
             aliveItem?.coverFile?.absolutePath
         }
         FoldSlotEffect.FOLD_VIDEO -> dynamicItem?.preview?.absolutePath
+        FoldSlotEffect.ORIENTATION -> orientItem?.preview?.absolutePath ?: orientItem?.firstOrientFile()?.absolutePath
     }
     val fallbackText = if (isStatic && !state.hasImage) "未配置" else "未选择"
     val effectSummary = when (state.effect) {
@@ -570,6 +607,8 @@ private fun FoldSlotCard(
         FoldSlotEffect.FOLD_VIDEO -> "折叠动态 · " +
             (dynamicItem?.let { "${it.frameCount} 帧 · ${it.angleStart}°～${it.angleEnd}°" }
                 ?: "未选择视频")
+        FoldSlotEffect.ORIENTATION -> "方向 · " +
+            (orientItem?.let { DynamicStore.orientSummary(it) } ?: "未选择套图")
     }
     val configPage = when (state.effect) {
         FoldSlotEffect.NONE -> DetailPage.StaticWallpaper
@@ -578,6 +617,7 @@ private fun FoldSlotCard(
         FoldSlotEffect.RASTER -> DetailPage.RasterWallpaper
         FoldSlotEffect.ALIVE -> DetailPage.AliveWallpaper
         FoldSlotEffect.FOLD_VIDEO -> DetailPage.FoldDynamic
+        FoldSlotEffect.ORIENTATION -> DetailPage.OrientationWallpaper
     }
     val configLabel = when (state.effect) {
         FoldSlotEffect.NONE -> "静态壁纸"
@@ -586,6 +626,7 @@ private fun FoldSlotCard(
         FoldSlotEffect.RASTER -> "光栅壁纸"
         FoldSlotEffect.ALIVE -> "Alive壁纸"
         FoldSlotEffect.FOLD_VIDEO -> "折叠动态壁纸"
+        FoldSlotEffect.ORIENTATION -> "方向壁纸"
     }
     Card(
         modifier = Modifier
@@ -648,6 +689,7 @@ private fun FoldSlotCard(
                         FoldSlotEffect.RASTER -> "使用功能页光栅组"
                         FoldSlotEffect.ALIVE -> "使用功能页 Alive 卡；锁屏槽用锁屏图/AOD，桌面槽用桌面图"
                         FoldSlotEffect.FOLD_VIDEO -> "随内屏开合角度播放；素材在 功能 → 折叠动态壁纸 导入"
+                        FoldSlotEffect.ORIENTATION -> "随内屏手持姿态/旋转平滑切换四方向壁纸；套图在 功能 → 方向壁纸 创建"
                     }
                 },
                 enabled = enabled && !aliveLockedBySibling,
@@ -744,6 +786,32 @@ private fun FoldSlotCard(
                         EffectAssetDescription(
                             text = "视频 ${dynamicIndex + 1} · ${it.frameCount} 帧 · " +
                                 "内屏开合时按角度插帧；锁屏槽与桌面槽选同一段视频可解锁复用",
+                        )
+                    }
+                }
+            }
+            if (state.effect == FoldSlotEffect.ORIENTATION) {
+                if (orientItems.isEmpty()) {
+                    BasicComponent(
+                        title = "方向壁纸套图",
+                        summary = "请先在 功能 → 方向壁纸 创建一套四方向壁纸",
+                        enabled = false,
+                    )
+                } else {
+                    DropdownRow(
+                        title = "方向套图",
+                        options = orientItems.mapIndexed { index, item ->
+                            "套图 ${index + 1} · ${DynamicStore.orientSummary(item)}"
+                        },
+                        selectedIndex = orientIndex,
+                        onSelect = { index -> onSelectOrientId(orientItems[index].id) },
+                        summary = if (orientIndex < 0) "未选择" else null,
+                        enabled = enabled,
+                    )
+                    orientItem?.let {
+                        EffectAssetDescription(
+                            text = "套图 ${orientIndex + 1} · ${DynamicStore.orientSummary(it)} · " +
+                                "内屏锁屏与桌面选同一套可解锁无缝复用",
                         )
                     }
                 }
