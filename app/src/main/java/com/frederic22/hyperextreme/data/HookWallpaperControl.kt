@@ -1,5 +1,6 @@
 package com.frederic22.hyperextreme.data
 
+import com.frederic22.hyperextreme.R
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -9,10 +10,10 @@ import java.util.concurrent.Executors
 
 /** 三条 LSPosed 壁纸共用的持久关闭入口和属性发布顺序。 */
 internal object HookWallpaperControl {
-    enum class Chain(val stopProperty: String, val label: String) {
-        SPATIAL("debug.hyperextreme.spatial_stop", "空间壁纸"),
-        RASTER("debug.hyperextreme.raster_stop", "光栅壁纸"),
-        ALIVE("debug.hyperextreme.alive_stop", "Alive壁纸"),
+    enum class Chain(val stopProperty: String, val label: String, val labelRes: Int) {
+        SPATIAL("debug.hyperextreme.spatial_stop", "空间壁纸", R.string.spatial),
+        RASTER("debug.hyperextreme.raster_stop", "光栅壁纸", R.string.raster),
+        ALIVE("debug.hyperextreme.alive_stop", "Alive壁纸", R.string.alive),
     }
 
     private val publisher = Executors.newSingleThreadExecutor { r ->
@@ -43,15 +44,17 @@ internal object HookWallpaperControl {
         if (previousId == 0) {
             prefs.setDesktopWallpaperId(chain, currentId)
         } else if (previousId != currentId) {
-            disable(ctx, chain, "检测到桌面壁纸变化，${chain.label}已自动关闭", generation)
+            disable(ctx, chain, ctx.getString(R.string.desktop_changed, ctx.getString(chain.labelRes)), generation,
+                "桌面壁纸 ID $previousId → $currentId")
         }
     }
 
     @Synchronized
-    fun disable(ctx: Context, chain: Chain, toastText: String?, expectedGeneration: Long? = null): Boolean {
+    fun disable(ctx: Context, chain: Chain, toastText: String?, expectedGeneration: Long? = null, reason: String? = null): Boolean {
         val app = ctx.applicationContext ?: ctx
         val prefs = MaskPrefs(app)
-        if (expectedGeneration != null && expectedGeneration != prefs.hookWallpaperGeneration(chain)) return false
+        val generation = prefs.hookWallpaperGeneration(chain)
+        if (expectedGeneration != null && expectedGeneration != generation) return false
         when (chain) {
             Chain.SPATIAL -> {
                 if (!prefs.spatialActive) return false
@@ -72,6 +75,9 @@ internal object HookWallpaperControl {
                 AliveFlag.push(false, null)
             }
         }
+        RunLog.append(app, "壁纸取消应用", listOf(
+            "壁纸=${chain.label} 代次=$generation 原因=${reason ?: toastText ?: "页面操作"}",
+        ))
         if (toastText != null) {
             Handler(Looper.getMainLooper()).post {
                 Toast.makeText(app, toastText, Toast.LENGTH_LONG).show()

@@ -3,7 +3,7 @@ package com.frederic22.hyperextreme
 import android.app.Application
 import android.database.ContentObserver
 import android.os.SystemClock
-import com.frederic22.hyperextreme.data.AliveControl
+import com.frederic22.hyperextreme.data.AliveAodCheck
 import com.frederic22.hyperextreme.data.AliveFlag
 import com.frederic22.hyperextreme.data.AodEffectFlag
 import com.frederic22.hyperextreme.data.AodState
@@ -72,17 +72,24 @@ class App : Application() {
         // android:process 时恒为包名），**不反映当前进程**，用它判断会永远放行。
         val procName = Application.getProcessName()
         if (procName != null && procName != packageName) return
+        // 上次进程被强杀时 finally/onDispose 可能没运行。只清理视频景深的临时文件。
+        runCatching {
+            cacheDir.listFiles { _, name ->
+                name == "video-depth-injection.mp4" ||
+                    (name.startsWith("depth-composed-") && name.endsWith(".mp4"))
+            }?.forEach { file ->
+                if (file.isFile && !file.delete()) android.util.Log.w("HyperExtreme", "视频景深缓存清理失败")
+            }
+        }.onFailure { android.util.Log.w("HyperExtreme", "视频景深缓存检查失败", it) }
         runCatching {
             val prefs = MaskPrefs(this)
-            // 折叠四壁纸启用时，空间/光栅/Alive 的运行态属性由 SystemUI 的 FoldEffectRouter 管理；
-            // App 冷启动绝不能去推独立链的 `*_active=0` + `*_stop`，否则每次打开 App 都会把
-            // 正在运行的折叠效果杀掉（2026-12-14 真机定位）。
             val foldActive = prefs.foldActive
             if (foldActive) {
                 ParallaxCoverFlag.push(false)
                 MaskScopeFlag.push(prefs.maskScope)
                 LogoFlag.push(prefs.logoSettingsOn, prefs.logoUpdaterOn, prefs.logoDimen)
                 AodEffectFlag.push(prefs.aodEffectOn)
+                com.frederic22.hyperextreme.data.StatusBarFollowFlag.push(prefs.statusBarFollowOn)
                 AliveFlag.pushDeskAod(prefs.aliveDeskAodOn)
                 // 仅在系统属性丢失时（例如刚重启设备）补推折叠开关与四槽位规格，
                 // 已经生效时不动属性，避免无谓触发路由重载。
@@ -156,14 +163,13 @@ class App : Application() {
                 // 「AOD 壁纸模糊」（2026-12-06）：同样是 `debug.*` 属性、不持久化，
                 // 重启后靠这里补回，否则 SystemUI 侧的 hook 读不到值 ⇒ AOD 不会模糊。
                 AodEffectFlag.push(prefs.aodEffectOn)
+                // 「状态栏跟随」（测试功能，2026-12-15）：同样是不持久化的 `debug.*` 属性，启动补推。
+                com.frederic22.hyperextreme.data.StatusBarFollowFlag.push(prefs.statusBarFollowOn)
                 // 开关开着但图可能失效（重装/换图）——启动时再推一次给 miwallpaper。
                 if (prefs.parallaxCoverDesktop) {
                     Thread { runCatching { ParallaxFeed.push(this) } }.apply { isDaemon = true }.start()
                 }
                 // 「Alive 壁纸」同理：属性不持久化，重启后靠这里补回。
-                if (prefs.aliveActiveId.isNotEmpty() && !AodState.enabled(this)) {
-                    runCatching { AliveControl.disable(this, null) }
-                }
                 val aliveId = prefs.aliveActiveId
                 val aliveItem = aliveId.takeIf { it.isNotEmpty() }
                     ?.let { com.frederic22.hyperextreme.data.AliveStore.load(this, File(filesDir, "alive/$it")) }
@@ -187,18 +193,9 @@ class App : Application() {
             if (prefs.glassActive || readSysProp(GlassFlag.PROP_ACTIVE) != wantGlass) {
                 GlassFlag.pushFromPrefs(prefs)
             }
-            // AOD 在「运行中被关掉」：App 进程活着时这里能立刻响应；
-            // 进程不在时由 SystemUI 侧的 ALIVE 轮询兜底（先停渲染，下次进 App 由上面的自检收敛）。
-            aodObserver = AodState.observe(this) { on ->
-                if (!on) {
-                    runCatching {
-                        if (MaskPrefs(this).aliveActiveId.isNotEmpty()) {
-                            AliveControl.disable(this, "息屏显示已关闭，Alive壁纸已自动关闭")
-                        }
-                    }
-                }
-            }
-
+            // AOD 开关监听与启动复核（上游 v1.1.3+ 统一收口到 AliveAodCheck）。
+            aodObserver = AodState.observe(this) { AliveAodCheck.changed(this) }
+            AliveAodCheck.start(this)
             // 「使用自定义背景」（**设置页测试卡**里的旧开关，与 2026-11-25 主页背景无关）
             // 2026-11-07 整链删除 —— 老版本留下的
             // `filesDir/navbg/` 缓存目录顺手清一次（只删这一个固定目录，不做任何递归扫描）。
@@ -213,7 +210,7 @@ class App : Application() {
             // 不再是「一次性的选中状态」。旧逻辑在未生效时会删掉 `spatialSourceKey` 指向的
             // `source` 原图副本 —— 那会把一张正常候选变成"没有原图、不能重算"的残卡。
             // `spatialSourceKey` / `spatialLastKey` 两个键一并退役（字段保留，不再读写）。
-        }
+        }.onFailure { android.util.Log.w("HyperExtreme", "模块启动配置恢复中断", it) }
     }
 
     /**

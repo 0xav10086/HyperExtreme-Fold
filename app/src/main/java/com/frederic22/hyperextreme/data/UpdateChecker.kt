@@ -74,14 +74,15 @@ object UpdateChecker {
      * 同步检查 —— **必须在 IO 线程调用**（`HttpURLConnection` 会阻塞）。
      *
      * @param localCode 本机 versionCode，见 [localVersionCode]
+     * @param fallbackName Tag 中解析不到名称时的兜底文案
      */
-    fun check(localCode: Int): Result {
+    fun check(localCode: Int, fallbackName: String = "新版本"): Result {
         if (!inFlight.compareAndSet(false, true)) {
             Log.i(TAG, "已有一次检查在飞，本次忽略")
             return Result.Failed
         }
         try {
-            github(localCode)?.let {
+            github(localCode, fallbackName)?.let {
                 Log.i(TAG, "GitHub → $it")
                 return it
             }
@@ -99,7 +100,7 @@ object UpdateChecker {
      * code = tag 第一段、name = 剩余部分。同时兼容上游旧格式 `1.0Beta5(1050000)`。
      * 解析不到 code ⇒ 判失败（Result.Failed），调用方显示「检查更新失败」。
      */
-    private fun github(localCode: Int): Result? = runCatching {
+    private fun github(localCode: Int, fallbackName: String): Result? = runCatching {
         val conn = open(URL_GITHUB_LATEST, followRedirect = false) ?: return@runCatching null
         try {
             val status = conn.responseCode
@@ -117,7 +118,7 @@ object UpdateChecker {
                 return@runCatching null
             }
             val name = tag.substringAfter('-', missingDelimiterValue = "")
-                .replace(TAG_CODE, "").trim().ifEmpty { "新版本" }
+                .replace(TAG_CODE, "").trim().ifEmpty { fallbackName }
             if (remote > localCode) Result.Newer(name, remote) else Result.Latest
         } finally {
             runCatching { conn.disconnect() }

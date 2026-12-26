@@ -36,6 +36,7 @@ HyperExtreme Fold 是一款 LSPosed 美化模块，在保留上游 HyperExtreme 
 - **玻璃投影（GlassProjection）**：开合折叠屏时在 SystemUI 顶层实时镜像当前画面，提供透视裁切、7 级实时 GPU 高斯模糊金字塔、悬停自动恢复、磁吸合拢/展平防误触，以及可选自定义展开/合拢切屏角度 + 切屏渐暗/独立黑底/就绪渐亮过渡（1.1.3.5 / 1.1.4，移植自开源项目 [GlassProjection](https://github.com/spideytznn/GlassProjection) / TabFold，MIT 许可）；
 - **方向壁纸**：内屏桌面 / 锁屏随手机姿态或屏幕旋转在竖 / 左横 / 倒竖 / 右横 4 个方向之间平滑淡化切换（1.1.4）；
 - **滚动壁纸**：内屏 / 外屏桌面左右切屏时，宽图/长壁纸跟随页面平滑平移（1.1.5.0）。
+- **同步上游 v1.1.3–v1.2（1.2.0.0）**：按需合入视频景深替换、零重复渲染景深主体层管线、状态栏与手势提示线跟随、动态壁纸柔光玻璃与循环限制解除、视频预览卡片动态化及中英文多语言支持（HyperOS 4 专属全屏/非全屏 AOD 能力在 HyperOS 3 上自动跳过/隐藏）。
 
 **发布渠道：[GitHub Releases](https://github.com/0xav10086/HyperExtreme-Fold/releases)**
 

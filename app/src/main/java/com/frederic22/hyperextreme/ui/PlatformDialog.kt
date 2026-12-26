@@ -13,7 +13,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.frederic22.hyperextreme.R
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.LocalDismissState
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -31,7 +33,7 @@ internal const val DeveloperGithubUrl = "https://github.com/0xav10086/HyperExtre
  * 可选平台列表（fork 只有 GitHub 一项）。
  */
 private val PlatformEntries = listOf(
-    "打开GitHub" to DeveloperGithubUrl,
+    R.string.github to DeveloperGithubUrl,
 )
 
 /**
@@ -52,8 +54,8 @@ internal fun PlatformDialog(
     show: Boolean,
     onDismissRequest: () -> Unit,
     onPick: (String) -> Unit,
-    title: String = "选择平台",
-    entries: List<Pair<String, String>> = PlatformEntries,
+    title: String = stringResource(R.string.platform),
+    entries: List<Pair<Int, String>> = PlatformEntries,
 ) {
     AppGlassDialog(
         title = title,
@@ -76,7 +78,7 @@ internal fun PlatformDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = label,
+                        text = stringResource(label),
                         style = MiuixTheme.textStyles.main,
                         modifier = Modifier.weight(1f),
                     )
@@ -89,7 +91,7 @@ internal fun PlatformDialog(
                 horizontalArrangement = Arrangement.End,
             ) {
                 TextButtonLike(
-                    text = "取消",
+                    text = stringResource(R.string.cancel),
                     onClick = {
                         onDismissRequest()
                         dismissState?.invoke()

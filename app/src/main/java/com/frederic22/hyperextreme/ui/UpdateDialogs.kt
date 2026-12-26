@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.frederic22.hyperextreme.R
 import com.frederic22.hyperextreme.data.UpdateChecker
 import top.yukonga.miuix.kmp.theme.LocalDismissState
 
@@ -20,7 +22,7 @@ import top.yukonga.miuix.kmp.theme.LocalDismissState
  * 仓库 https://github.com/0xav10086/HyperExtreme-Fold/releases。详见 MODIFICATIONS.md。
  */
 internal val ReleaseEntries = listOf(
-    "打开GitHub Releases" to UpdateChecker.RELEASE_GITHUB,
+    R.string.releases to UpdateChecker.RELEASE_GITHUB,
 )
 
 /**
@@ -42,8 +44,8 @@ internal fun UpdateFoundDialog(
     onConfirm: () -> Unit,
 ) {
     AppGlassDialog(
-        title = "发现新版本",
-        summary = "v$versionName($versionCode)已发布，点击“确认”打开模块发布页。",
+        title = stringResource(R.string.update_available),
+        summary = stringResource(R.string.update_summary, versionName, versionCode),
         show = show,
         onDismissRequest = onDismissRequest,
     ) {
@@ -55,7 +57,7 @@ internal fun UpdateFoundDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 TextButtonLike(
-                    text = "取消",
+                    text = stringResource(R.string.cancel),
                     onClick = {
                         onDismissRequest()
                         dismissState?.invoke()
@@ -63,7 +65,7 @@ internal fun UpdateFoundDialog(
                 )
                 Spacer(Modifier.width(20.dp))
                 TextButtonLike(
-                    text = "确认",
+                    text = stringResource(R.string.confirm),
                     primary = true,
                     onClick = {
                         onConfirm()
@@ -91,7 +93,7 @@ internal fun UpdateFailedDialog(
     onDismissRequest: () -> Unit,
 ) {
     AppGlassDialog(
-        title = "检测更新失败",
+        title = stringResource(R.string.update_failed),
         show = show,
         onDismissRequest = onDismissRequest,
     ) {
@@ -103,7 +105,7 @@ internal fun UpdateFailedDialog(
                 horizontalArrangement = Arrangement.End,
             ) {
                 TextButtonLike(
-                    text = "知道了",
+                    text = stringResource(R.string.got_it),
                     onClick = {
                         onDismissRequest()
                         dismissState?.invoke()

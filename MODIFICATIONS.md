@@ -668,7 +668,29 @@ SurfaceFlinger 与 `MiuiKeyguardPictorialWallpaper` 实机排查定位到根因�
   - `hook/DynamicRenderer.kt`：解锁从头播放起点对齐到 `attachToLeashWithRetry` 完成时刻，确保 1.4s 完整播放不被挂层耗时吃掉。
   - `app/build.gradle.kts`、`hook/HookEntry.kt`、`README.md`：版本升至 **`1.1.6.1`（versionCode `19`）**。
 
-未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、既有上游 `OpenSourceLicenses` 与 `MIT_License.md` 原条目、`proguard-rules.pro`、`META-INF/xposed/*`。
+### 阶段 35：`1.2.0.0` 按需合并上游 HyperExtreme v1.1.3–v1.2（2026-12-26）
+
+选择性合并上游 `3328dd7..d2448c0`（`96521aa` v1.1.3、`1b61b0c` v1.1.5、`d2448c0` v1.2），并针对 HyperExtreme Fold 与 HyperOS 3 完成兼容适配：
+
+- **直接合入的新功能与渲染管线（21 个新增文件 + 47 个无分叉修改文件）**：
+  - **视频景深替换**：合入 `cpp/depth_alpha.cpp`（CMake 新增 `depth_alpha` C++ 动态库，16KB 页对齐；`proguard-rules.pro` 新增 `DepthComposer` native keep）、`data/DepthComposer.kt`、`DepthCover.kt`、`DepthMp4.java`、`VideoDepthCheck.kt`、`VideoDepthTransfer.kt`、`hook/VideoDepthRefresh.kt`、`VideoDepthWriter.kt`、`EditorReplacement.kt`、`VideoFullAod.kt`、`ui/VideoDepthPage.kt`、`App.kt` 临时缓存清理与 `MaskProvider` 传输路由。
+  - **零重复渲染景深主体层管线**：合入上游重写的 `AliveOverlay`/`AliveRenderer`、`SpatialOverlay`/`SpatialRenderer`、`RasterOverlay`/`RasterRenderer` 及相关 GL/视频源组件，保留本 fork 全部 `AUTHORITY`、`HookRuntime.wallpaperScreenSize()` 折叠屏尺寸适配、`AliveRenderer.isHealthy(expectedScope)` 与 `RasterRenderer.onDisplaySizeChanged()`；`WallpaperLayerCleanup.kt` 原样保留 1.1.6.1 递增 z 序与提交回调。
+  - **状态栏跟随 / 手势提示线跟随 / 动态壁纸解除限制 / 预览卡片动态化**：合入 `StatusBarFollowFlag.kt`、`DynamicLockWallpaper.kt`、`EditorWatch.kt`、`AliveAodCheck.kt`、`BarFollowMirror.kt`、`HandleFollow.kt`、`DynamicWallpaperHooks.kt`、`CardButtonMotion.kt`、`VideoCardPreview.kt`。
+  - **中英文多语言支持**：合入 `res/xml/locales_config.xml`、`res/values/strings.xml`、`res/values-zh/strings.xml` 与 `AndroidManifest.xml` 的 `localeConfig` / `configChanges`，并修正两份资源中的 `app_name` / `updated` / `update_closed` 为 **HyperExtreme Fold**，补齐 `fold_wallpaper` 词条。
+- **HyperOS 3（API 36）门控适配**：
+  - `hook/VideoFullAod.kt` 的 `install()` 与 `installBlur()` 入口新增 `Build.VERSION.SDK_INT < 37` 跳过逻辑。
+  - `ui/VideoDepthPage.kt` 的 `R.string.video_full_aod` 开关、`ui/AliveWallpaperPage.kt` 的非全屏 AOD 连续过渡、`ui/MaskTabs.kt` 的全屏 AOD 壁纸模糊均保留 `Build.VERSION.SDK_INT >= 37` 隐藏门控；`hook/AodBlur.kt` 保留 `< 37` 跳过并合入 `VideoFullAod.blur(radius)`。
+- **关键 fork 逻辑保留（3-way 合并）**：
+  - `HookEntry.kt` 保留 `MODULE_PACKAGE`、`FoldEffectRouter`、`GlassProjectionHost`、`ScrollOffsetBridge`、折叠作用域轮询与事件驱动解锁路由，合入上游全部新 hook，更新 `BUILD_TAG` 为 `2026-12-26 / 1.2.0.0 (20)`。
+  - `App.kt` 保留 `foldActive` 分支（含 `FoldFlag`/`FoldSlotFlag`/`GlassFlag` 启动补推）并合入 `StatusBarFollowFlag.push`、`AliveAodCheck` 与临时缓存清理。
+  - `MaskPrefs.kt` / `MaskProvider.kt` / `WallpaperRecovery.kt` / `UpdateRestart.kt` / `WallpaperConflict.kt` 保留折叠四壁纸与玻璃投影路由/豁免及品牌文案。
+  - `MaskTabs.kt` / `MaskSwapScreen.kt` / `MaskDetailActivity.kt` / `MaskUiState.kt` 保留全部 fork `DetailPage` 成员、关于页维护者与上游/MIT 署名及底部字标。
+  - `UpdateChecker.kt` / `UpdateDialogs.kt` / `PlatformDialog.kt` 保留本 fork 仅指向 `0xav10086/HyperExtreme-Fold` GitHub Releases 的更新与链接源（适配 `fallbackName` 参数与国际化资源，不含 Gitee / 网盘 / B 站 / 酷安链接）。
+- **明确跳过（未从上游覆写）**：
+  - `.gitignore`、`LICENSE`、`MIT_License.md`、`AGENTS.md`、`README_EN.md`、`images/cover.png`、`images/intro.png`（保留 `app/src/main/res/drawable-nodpi/cover.png` 与 `intro.png`）。
+- **版本升级**：`app/build.gradle.kts` 保持 `applicationId = "io.github.bemlyav86happy.hyperextreme.fold"`，升级为 **`1.2.0.0`（versionCode `20`）**。
+
+未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、既有上游 `OpenSourceLicenses` 与 `MIT_License.md` 原条目、`META-INF/xposed/*`。
 
 
 

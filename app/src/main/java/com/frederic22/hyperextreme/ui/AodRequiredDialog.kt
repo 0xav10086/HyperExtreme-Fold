@@ -1,5 +1,7 @@
 package com.frederic22.hyperextreme.ui
 
+import androidx.compose.ui.res.stringResource
+import com.frederic22.hyperextreme.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,14 +30,17 @@ import top.yukonga.miuix.kmp.theme.LocalDismissState
  * 用户自己回来再点一次即可（`AodState.enabled` 每次点击都现读，状态天然正确）。
  */
 @Composable
-internal fun AodRequiredDialog(
+internal fun WallpaperSettingsDialog(
+    title: String,
+    summary: String,
     show: Boolean,
     onDismissRequest: () -> Unit,
+    jumpLabel: Int = R.string.open_aod,
     onJump: () -> Unit,
 ) {
     AppGlassDialog(
-        title = "Alive壁纸应用提示",
-        summary = "AOD未开启，请先开启AOD再使用。你可以点击“跳转”快速到达系统息屏设置页。",
+        title = title,
+        summary = summary,
         show = show,
         onDismissRequest = onDismissRequest,
     ) {
@@ -47,7 +52,7 @@ internal fun AodRequiredDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 TextButtonLike(
-                    text = "取消",
+                    text = stringResource(R.string.cancel),
                     onClick = {
                         onDismissRequest()
                         dismissState?.invoke()
@@ -55,7 +60,7 @@ internal fun AodRequiredDialog(
                 )
                 Spacer(Modifier.width(20.dp))
                 TextButtonLike(
-                    text = "跳转",
+                    text = stringResource(jumpLabel),
                     primary = true,
                     onClick = {
                         onJump()
@@ -65,4 +70,30 @@ internal fun AodRequiredDialog(
             }
         }
     }
+}
+
+
+@Composable
+internal fun DynamicWallpaperDialog(show: Boolean, label: Int, dismiss: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val name = stringResource(label)
+    WallpaperSettingsDialog(
+        title = stringResource(R.string.dynamic_apply_prompt, name),
+        summary = stringResource(R.string.dynamic_apply_summary, name),
+        show = show,
+        jumpLabel = R.string.dynamic_apply_open,
+        onDismissRequest = dismiss,
+        onJump = {
+            dismiss()
+            val intent = android.content.Intent(
+                android.content.Intent.ACTION_VIEW,
+                android.net.Uri.parse("theme://zhuti.xiaomi.com/personalize?miback=true&miref=settings"),
+            ).setClassName("com.android.thememanager",
+                "com.android.thememanager.settings.personalize.activity.PersonalizeActivity")
+                .addCategory(android.content.Intent.CATEGORY_DEFAULT)
+            runCatching { context.startActivity(intent) }.onFailure {
+                AppToast.show(context, context.getString(R.string.link_failed), long = true)
+            }
+        },
+    )
 }

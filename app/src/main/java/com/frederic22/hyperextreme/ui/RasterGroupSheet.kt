@@ -1,5 +1,7 @@
 package com.frederic22.hyperextreme.ui
 
+import androidx.compose.ui.res.stringResource
+import com.frederic22.hyperextreme.R
 import android.net.Uri
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -56,8 +58,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -203,6 +203,7 @@ private const val SHEET_BADGE_INSET = 0.25f
  */
 @Composable
 internal fun RasterGroupSheet(
+    dynamicCards: Boolean,
     show: Boolean,
     group: RasterGroup?,
     onDismiss: () -> Unit,
@@ -404,7 +405,7 @@ internal fun RasterGroupSheet(
             // 原视频永远不在此列 —— 回滚要用。
             if (save && !depthDraft.commit(g, names, keepVideo)) {
                 finished = false
-                AppToast.show(ctx, "景深保存失败")
+                AppToast.show(ctx, ctx.getString(R.string.save_depth_failed))
                 return
             }
             depthDraft.clear(g)
@@ -490,7 +491,7 @@ internal fun RasterGroupSheet(
         //    别让「文件管理组件」这句文案在相册路径上撒谎（2026-11-26 用户要求，只提示大概）。
         //    ⚠️ 已知不处理：`take(room)` 在判重之前截断 ⇒ 重复图会占配额（用户再点一次空槽即可补齐）。
         if (uris.size > room && ImagePick.isFileMode(ctx)) {
-            AppToast.show(ctx, "文件管理组件返回图片数大于限制，部分图片未导入")
+            AppToast.show(ctx, ctx.getString(R.string.too_many))
         }
         importing = true
         scope.launch {
@@ -507,8 +508,8 @@ internal fun RasterGroupSheet(
             importing = false
             when {
                 // 只有一张重复时说"这张"（用户 2026-11-04），多张才报数量。
-                r.skipped == 1 -> AppToast.show(ctx, "这张图片已经在里面了")
-                r.skipped > 1 -> AppToast.show(ctx, "已跳过 ${r.skipped} 张重复图片")
+                r.skipped == 1 -> AppToast.show(ctx, ctx.getString(R.string.duplicate))
+                r.skipped > 1 -> AppToast.show(ctx, ctx.getString(R.string.duplicate_count, r.skipped))
             }
         }
     }
@@ -552,7 +553,7 @@ internal fun RasterGroupSheet(
                         } else {
                             val src = RasterStore.decodeForMask(file)
                             if (src == null) {
-                                detail = "${direct.detail}；原图也解不开（格式不支持或文件损坏）"
+                                detail = direct.detail + ctx.getString(R.string.decode_failed)
                                 null
                             } else {
                                 val fb = AicrVision.segment(ctx, src)
@@ -562,7 +563,7 @@ internal fun RasterGroupSheet(
                                 detail = if (ok) {
                                     "直送失败（${direct.detail}），PNG 中转成功"
                                 } else {
-                                    "${direct.detail}；兜底也失败：${fb.detail}"
+                                    direct.detail + ctx.getString(R.string.fallback_failed) + fb.detail
                                 }
                                 fb.bitmap ?: fb.mask
                             }
@@ -577,7 +578,7 @@ internal fun RasterGroupSheet(
                             }) {
                             DepthStep(2, direct.detail, wait)
                         } else {
-                            DepthStep(0, "抠图成功但存盘失败（磁盘空间不足？）", wait)
+                            DepthStep(0, ctx.getString(R.string.save_cutout), wait)
                         }
                     }
                 }
@@ -602,13 +603,13 @@ internal fun RasterGroupSheet(
                 ?.removePrefix("失败：")
             val msg = when {
                 fresh == 0 && cached == 0 ->
-                    "景深主体计算失败：${firstFail ?: "未知原因"}" +
-                        if (failed > 1) "（共 $failed 张失败）" else ""
-                fresh == 0 -> "$cached 张已有缓存"
+                    ctx.getString(R.string.depth_fail_reason, firstFail ?: ctx.getString(R.string.unknown_reason)) +
+                        if (failed > 1) ctx.getString(R.string.failed_count, failed) else ""
+                fresh == 0 -> ctx.getString(R.string.cached_count, cached)
                 cached == 0 ->
-                    "已计算 $fresh 张景深主体" +
-                        if (waited >= 3000) "（首次下载等待 ${waited / 1000} 秒）" else ""
-                else -> "已计算 $fresh 张，$cached 张已有缓存"
+                    ctx.getString(R.string.fresh_count, fresh) +
+                        if (waited >= 3000) ctx.getString(R.string.wait_time, waited / 1000) else ""
+                else -> ctx.getString(R.string.mixed_count, fresh, cached)
             }
             AppToast.show(ctx, msg, long = failed > 0)
             RunLog.append(
@@ -636,7 +637,7 @@ internal fun RasterGroupSheet(
             }
             runningTask = null
             cacheVersion++
-            AppToast.show(ctx, if (n == 0) "没有可删除的景深主体" else "已删除 $n 张景深主体")
+            AppToast.show(ctx, if (n == 0) ctx.getString(R.string.no_depth) else ctx.getString(R.string.depth_count, n))
         }
     }
 
@@ -663,9 +664,9 @@ internal fun RasterGroupSheet(
             AppToast.show(
                 ctx,
                 when {
-                    !ok -> "导入失败"
-                    kind == RasterStore.SubjectKind.MASK -> "已导入遮罩"
-                    else -> "已导入主体"
+                    !ok -> ctx.getString(R.string.import_failed)
+                    kind == RasterStore.SubjectKind.MASK -> ctx.getString(R.string.mask_imported)
+                    else -> ctx.getString(R.string.subject_imported)
                 },
             )
         }
@@ -681,7 +682,7 @@ internal fun RasterGroupSheet(
             maskBusy = false
             if (probe == null || probe.kind == RasterStore.SubjectKind.INVALID) {
                 // 用户 2026-11-04 定死的文案（彩色 + 无 alpha = 判定不出来）。
-                AppToast.show(ctx, "无法检测出该图片为遮罩或主体")
+                AppToast.show(ctx, ctx.getString(R.string.not_mask))
                 return@launch
             }
             if (probe.sizeMatch) applyMask(name, uri, probe.kind)
@@ -743,7 +744,7 @@ internal fun RasterGroupSheet(
             if (r.error != null || cover == null) {
                 importingVideo = false
                 cover?.recycle()
-                AppToast.show(ctx, r.error ?: "视频导入失败", long = true)
+                AppToast.show(ctx, r.error ?: ctx.getString(R.string.video_failed), long = true)
                 return@launch
             }
             val ok = withContext(Dispatchers.IO) {
@@ -753,7 +754,7 @@ internal fun RasterGroupSheet(
             if (!ok) {
                 withContext(Dispatchers.IO) { RasterStore.deleteVideoFiles(g, r.name) }
                 importingVideo = false
-                AppToast.show(ctx, "封面写入失败", long = true)
+                AppToast.show(ctx, ctx.getString(R.string.cover_failed), long = true)
                 return@launch
             }
             // 记进"本次导入过"的名单：换视频 / 点删除 / 点 ✕ 都靠它清孤儿文件。
@@ -771,7 +772,7 @@ internal fun RasterGroupSheet(
             // `r.durationMs` 现在是**截出来那一段**的长度（不是原片），见 `RasterStore.importVideo`
             AppToast.show(
                 ctx,
-                "已选择视频（${String.format(java.util.Locale.US, "%.1f", r.durationMs / 1000f)} 秒）",
+                ctx.getString(R.string.video_selected, String.format(java.util.Locale.US, "%.1f", r.durationMs / 1000f)),
             )
             // **导入成功就静默优化**（2026-11-29 用户定）：转码+索引几秒的事，用户一般感知不到。
             // 失败也**不打扰**（只写 RunLog）—— 真正的闸门在「应用」那一步，那时才提示。
@@ -842,7 +843,7 @@ internal fun RasterGroupSheet(
             // 失败留下的（成功即删）—— 那种情况跳过 aod，直接补转码。
             if (g.alphaFileOf(v)?.let(depthDraft::resolve) != null) {
                 runningVideoDepth = false
-                AppToast.show(ctx, "视频景深已就绪（要重算请先「删除视频景深」）")
+                AppToast.show(ctx, ctx.getString(R.string.video_ready))
                 return@launch
             }
             val output = depthDraft.videoOutput(g)
@@ -866,7 +867,7 @@ internal fun RasterGroupSheet(
             //    GOP30，每步都要从前一个同步帧解起（~75ms），会把主视频全关键帧省下的全吃掉。
             //    以前靠用户手动点「优化播放」补转，按钮删了就没人补了。
             val tr = withContext(Dispatchers.IO) {
-                RasterStore.buildAlphaVideo(output, v, allKeyframes = true, source = depth ?: output.depthFileOf(v))
+                RasterStore.buildAlphaVideo(ctx, output, v, allKeyframes = true, source = depth ?: output.depthFileOf(v))
             }
             runningVideoDepth = false
             cacheVersion++
@@ -878,11 +879,11 @@ internal fun RasterGroupSheet(
                 depthDraft.recordVideo(g, v, output)
                 AppToast.show(
                     ctx,
-                    "视频景深已生成",
+                    ctx.getString(R.string.video_done),
                 )
             } else {
                 // alpha 没成 ⇒ **depth 必须留着**：下次点只补转码，不用再让 aod 算一遍
-                AppToast.show(ctx, "景深已生成，但 alpha 转码失败：${tr.msg}", long = true)
+                AppToast.show(ctx, ctx.getString(R.string.alpha_error, tr.msg), long = true)
             }
             RunLog.append(
                 ctx,
@@ -924,34 +925,24 @@ internal fun RasterGroupSheet(
         // 采样源会跳过浮页、只剩页面 ⇒ 看起来像贴在二级页上的独立控件（真机已复现）。
         // 同页的 Alive 浮页没有 header 内玻璃控件，仍跟默认 false。
         progressiveBlur = true,
-        title = if (group == null) "新建光栅壁纸组合" else "编辑光栅壁纸组合",
-        // **横向 12dp**（2026-11-28 用户定）：这是 rc01 的默认值。
-        // 之前恢复成 24dp 是为了拿回 beta01 的观感，现在改成「12 + 各处自补 12」：
-        //
-        // - pager 两页各 `padding(horizontal = 12.dp)` ⇒ 卡片/视频卡距屏边仍是 24
-        // - TabRow、标题栏两颗按钮同样各补 12 ⇒ 视觉位置一个像素都没动
-        // - 唯一的变化：**两页之间多出 24dp**（图片页右 12 + 视频页左 12）
-        //
-        // 为什么不用 `pageSpacing`：它是单边的（停靠时一侧空 24、另一侧贴边），
-        // 而这样补出来的是对称间距，停在哪一页两边都是 24。
-        insideMargin = DpSize(12.dp, 0.dp),
-        // 两颗按钮各补 12：`insideMargin` 从 24 降到 12 后，靠这里把圆心推回原位
-        // （标题是居中的，不受影响；见 `TitleAndActionsRow` 的 CenterStart/CenterEnd/Center）。
+        title = if (group == null) stringResource(R.string.raster_new) else stringResource(R.string.raster_edit),
+        // 分页视口覆盖浮页全宽，静止时的留白由标题、切换条和每一页分别提供。
+        insideMargin = DpSize(0.dp, 0.dp),
         startAction = {
-            Box(Modifier.padding(start = 12.dp)) {
+            Box(Modifier.padding(start = 24.dp)) {
                 IconButton(onClick = { haptic(); requestClose() }) {
-                    SheetActionIcon(SheetIconKind.Close, "关闭")
+                    SheetActionIcon(SheetIconKind.Close, stringResource(R.string.close))
                 }
             }
         },
         endAction = {
-            Box(Modifier.padding(end = 12.dp)) {
+            Box(Modifier.padding(end = 24.dp)) {
                 IconButton(onClick = {
                 haptic()
                 if (RasterMode.entries[modePager.currentPage] == RasterMode.Video) {
                     // 视频模式：没选视频不许提交（2026-11-28 用户指定文案）。
                     if (videoName == null) {
-                        AppToast.show(ctx, "还没有选择视频")
+                        AppToast.show(ctx, ctx.getString(R.string.no_video))
                     } else {
                         finish()
                     }
@@ -960,13 +951,13 @@ internal fun RasterGroupSheet(
                     // **新建和编辑走同一条判定** —— 编辑时删到只剩 1 张（或删空）也一样拦住，
                     // 不会顺手把整组删掉（用户 2026-11-04 要求）。
                     if (names.size < MIN_ITEMS) {
-                        AppToast.show(ctx, "至少选择两张壁纸")
+                        AppToast.show(ctx, ctx.getString(R.string.two_images))
                     } else {
                         finish()
                     }
                 }
             }) {
-                SheetActionIcon(SheetIconKind.Check, "完成")
+                SheetActionIcon(SheetIconKind.Check, stringResource(R.string.done))
             }
             }
         },
@@ -990,9 +981,7 @@ internal fun RasterGroupSheet(
                     scope.launch { modePager.springAnimateToPage(it) }
                 },
                 backdrop = LocalPageBackdrop.current,
-                // 横向 12：`insideMargin` 从 24 改成 12 后，靠这里补回原位（2026-11-28）。
-                // 纵向的 12 是卡片流到 tabrow 的间距（用户 2026-11-28 定）。
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 0.dp)
+                modifier = Modifier.padding(horizontal = 24.dp)
                     .padding(bottom = 12.dp),
             )
         },
@@ -1065,13 +1054,6 @@ internal fun RasterGroupSheet(
             pager = modePager,
             hImage = hImage,
             hVideo = hVideo,
-            // 只收紧换页绘制边界，保留两页各 12dp 的内边距及原翻页距离。
-            modifier = Modifier.drawWithContent {
-                val inset = 12.dp.roundToPx().toFloat()
-                clipRect(left = inset, right = size.width - inset) {
-                    this@drawWithContent.drawContent()
-                }
-            },
         ) {
             HorizontalPager(
                 state = modePager,
@@ -1085,10 +1067,7 @@ internal fun RasterGroupSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        // 每页左右各 12：配合 `insideMargin = 12`，内容距屏边仍是 24，
-                        // 而相邻两页之间空出 12 + 12 = 24（2026-11-28 用户定）。
-                        // 顺序要在 `onSizeChanged` 之前 —— 测到的是缩进后的尺寸，高度不受影响。
-                        .padding(horizontal = 12.dp)
+                        .padding(horizontal = 24.dp)
                         .onSizeChanged {
                             if (page == 0) hImage = it.height else hVideo = it.height
                         },
@@ -1227,7 +1206,7 @@ internal fun RasterGroupSheet(
                                 badgeText = if (name == null) {
                                     null
                                 } else if (i == baseIdx) {
-                                    "${i + 1} 封面"
+                                    stringResource(R.string.cover_number, i + 1)
                                 } else {
                                     "${i + 1}"
                                 },
@@ -1339,7 +1318,7 @@ internal fun RasterGroupSheet(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = "左右镜像展示",
+                        text = stringResource(R.string.mirror),
                         style = MiuixTheme.textStyles.headline1,
                         // 不可点时标题一起变淡（照 Alive 浮页：只灰开关会显得文字还能点）。
                         color = if (mirrorEnabled) {
@@ -1349,7 +1328,7 @@ internal fun RasterGroupSheet(
                         },
                     )
                     Text(
-                        text = "至少选三张图片才可关闭",
+                        text = stringResource(R.string.mirror_hint),
                         style = MiuixTheme.textStyles.body2,
                         // ⚠️ 不要 `copy(alpha = 1f)`：`onSurfaceVariantSummary` 自带约 60% 的黑。
                         color = if (mirrorEnabled) {
@@ -1391,7 +1370,7 @@ internal fun RasterGroupSheet(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             DepthButton(
-                text = "计算选中景深",
+                text = stringResource(R.string.depth_selected),
                 tint = MiuixTheme.colorScheme.primary,
                 enabled = idle && selUncached,
                 running = runningTask == DepthTask.ComputeSelected,
@@ -1399,7 +1378,7 @@ internal fun RasterGroupSheet(
                 onClick = { sel?.let { compute(listOf(it), DepthTask.ComputeSelected) } },
             )
             DepthButton(
-                text = "删除选中景深",
+                text = stringResource(R.string.delete_selected),
                 tint = MiuixTheme.colorScheme.error,
                 enabled = idle && selCached,
                 running = runningTask == DepthTask.DeleteSelected,
@@ -1414,7 +1393,7 @@ internal fun RasterGroupSheet(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             DepthButton(
-                text = "计算所有景深",
+                text = stringResource(R.string.depth_all),
                 tint = MiuixTheme.colorScheme.primary,
                 enabled = idle && anyUncached,
                 running = runningTask == DepthTask.ComputeAll,
@@ -1422,7 +1401,7 @@ internal fun RasterGroupSheet(
                 onClick = { compute(names.toList(), DepthTask.ComputeAll) },
             )
             DepthButton(
-                text = "删除所有景深",
+                text = stringResource(R.string.delete_all),
                 tint = MiuixTheme.colorScheme.error,
                 enabled = idle && anyCached,
                 running = runningTask == DepthTask.DeleteAll,
@@ -1447,15 +1426,16 @@ internal fun RasterGroupSheet(
                 .fillMaxWidth()
                 .padding(top = 12.dp),
             enabled = idle && selectedName != null,
+            colors = top.yukonga.miuix.kmp.glass.GlassDialogButtonDefaults
+                .buttonColors(GlassDialogButtonRole.Primary).fadeEnabled(idle && selectedName != null),
             role = GlassDialogButtonRole.Primary,
         ) {
-            Text(
+            FadingActionText(
                 text = when {
-                    maskBusy -> "处理中…"
-                    selHasSubject -> "更换选中图片的遮罩或主体"
-                    else -> "导入选中图片的遮罩或主体"
+                    maskBusy -> stringResource(R.string.processing)
+                    selHasSubject -> stringResource(R.string.change_selected)
+                    else -> stringResource(R.string.import_selected)
                 },
-                style = MiuixTheme.textStyles.button,
             )
         }
 
@@ -1463,12 +1443,10 @@ internal fun RasterGroupSheet(
         // 正文按探测结果区分「遮罩 / 主体」；「确定」= 继续（遮罩天然缩放到原图、主体显式缩放）。
         val pm = pendingMask
         AppGlassDialog(
-            title = "尺寸与壁纸不一致",
+            title = stringResource(R.string.mismatch),
             summary = if (pm == null) "" else {
-                val what = if (pm.probe.kind == RasterStore.SubjectKind.MASK) "遮罩" else "主体"
-                "所选$what ${pm.probe.srcW}×${pm.probe.srcH}，" +
-                    "原图 ${pm.probe.dstW}×${pm.probe.dstH}。\n" +
-                    "尺寸不一致时${what}可能错位。仍要继续吗？"
+                val what = if (pm.probe.kind == RasterStore.SubjectKind.MASK) stringResource(R.string.mask_name) else stringResource(R.string.subject_name)
+                stringResource(R.string.size_warning, what, pm.probe.srcW, pm.probe.srcH, pm.probe.dstW, pm.probe.dstH)
             },
             show = pm != null,
             onDismissRequest = { pendingMask = null },
@@ -1479,7 +1457,7 @@ internal fun RasterGroupSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 TextButtonLike(
-                    text = "取消",
+                    text = stringResource(R.string.cancel),
                     onClick = {
                         pendingMask = null
                         dismissState?.invoke()
@@ -1487,7 +1465,7 @@ internal fun RasterGroupSheet(
                 )
                 Spacer(Modifier.width(20.dp))
                 TextButtonLike(
-                    text = "确定",
+                    text = stringResource(R.string.okay),
                     primary = true,
                     onClick = {
                         val p = pm
@@ -1501,7 +1479,14 @@ internal fun RasterGroupSheet(
                         }   // ← 图片页 Column 到此
                     } else {
                         // 视频页：单卡 + 一行按钮，靠 pager 的高度插值自然贴底。
+                        val previewUri = videoName?.let { name ->
+                            working?.let { Uri.fromFile(java.io.File(it.dir, name)) }
+                        }
+                        val previews = rememberVideoCards(
+                            show && dynamicCards && modePager.settledPage == 1 && !busy && !optimizing, previewUri,
+                        )
                         VideoModePage(
+                            videoPreview = previews.firstOrNull(),
                             cover = videoName?.let { working?.coverFileOf(it) },
                             slotW = slotW,
                             slotH = slotH,
@@ -1539,7 +1524,7 @@ internal fun RasterGroupSheet(
                                         if (ok) cacheVersion++
                                         AppToast.show(
                                             ctx,
-                                            if (ok) "已删除视频景深" else "没有可删除的视频景深",
+                                            if (ok) ctx.getString(R.string.video_cleared) else ctx.getString(R.string.no_video_depth),
                                         )
                                     }
                                 }
@@ -1584,13 +1569,9 @@ private fun DepthButton(
         colors = ButtonDefaults.buttonColors(
             color = rememberGlassCardSurface(),
             contentColor = tint,
-        ),
+        ).fadeEnabled(enabled),
     ) {
-        Text(
-            text = if (running) "处理中…" else text,
-            style = MiuixTheme.textStyles.button,
-            maxLines = 1,
-        )
+        FadingActionText(if (running) stringResource(R.string.processing) else text, maxLines = 1)
     }
 }
 
@@ -1624,6 +1605,7 @@ private fun SlotCard(
      * 视频卡显式传 `file != null`：单卡没有"选中"这个动作，但必须删得掉（2026-11-28 用户定）。
      */
     removeVisible: Boolean = selected,
+    videoPreview: VideoCardPreview? = null,
 ) {
     // 分批出图：还没轮到就传 null 进 `rememberCover` —— 里面是 `produceState(key)`，
     // key 从空串变文件路径时会重启解码；所以从"底色"到"出图"不需要额外状态。
@@ -1680,6 +1662,7 @@ private fun SlotCard(
                         .clickable(onClick = onClick),
                 ) {
                     CardImage(bmp, Modifier.fillMaxSize())
+                    if (bmp === cover) VideoCardLayer(videoPreview)
                 }
             }
         }
@@ -1789,6 +1772,7 @@ private fun SheetActionIcon(kind: SheetIconKind, contentDescription: String) {
  */
 @Composable
 private fun VideoModePage(
+    videoPreview: VideoCardPreview?,
     cover: java.io.File?,
     slotW: Dp,
     slotH: Dp,
@@ -1831,6 +1815,7 @@ private fun VideoModePage(
             } else {
                 SlotCard(
                     file = cover,
+                    videoPreview = videoPreview,
                     slotW = slotW,
                     slotH = slotH,
                     radius = radius,
@@ -1856,7 +1841,7 @@ private fun VideoModePage(
             DepthButton(
                 // 优化期间换文案并禁用它（2026-11-29 用户定）：两条链都要抢硬件编码器，
                 // 同时跑会互相拖慢甚至失败。禁用是 UI 提示，底层仍由 `KeyframeOptimizer` 去重。
-                text = if (optimizing) "优化视频性能中" else "计算视频景深",
+                text = if (optimizing) stringResource(R.string.optimizing) else stringResource(R.string.compute_video),
                 tint = MiuixTheme.colorScheme.primary,
                 enabled = !importing && !computing && !optimizing && hasVideo && !hasDepth,
                 running = computing,
@@ -1864,7 +1849,7 @@ private fun VideoModePage(
                 onClick = onCompute,
             )
             DepthButton(
-                text = "删除视频景深",
+                text = stringResource(R.string.delete_video),
                 tint = MiuixTheme.colorScheme.error,
                 enabled = !importing && !computing && hasDepth,
                 running = false,

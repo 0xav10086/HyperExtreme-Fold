@@ -4,6 +4,7 @@ package com.frederic22.hyperextreme.data
 // io.github.bemlyav86happy.hyperextreme.fold（与 Manifest ${applicationId}.provider 一致）。
 // 其余基于上游 HyperExtreme（22Frederic，AGPL-3.0）不变。详见 MODIFICATIONS.md。
 
+import com.frederic22.hyperextreme.R
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
@@ -38,6 +39,9 @@ class MaskProvider : ContentProvider() {
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         val appContext = requireNotNull(context)
+        if (uri.pathSegments.firstOrNull() == VideoDepthTransfer.SEGMENT) {
+            return VideoDepthTransfer.open(callingPackage.orEmpty(), uri, mode)
+        }
         // 「LOGO 调整」（2026-12-02）：`content://…/logo/settings` 或 `logo/updater`。
         // `com.android.settings` / `com.android.updater` 里的 hook 读不到模块私有目录，
         // 与空间壁纸 / 光栅同一条路 —— 只能走 provider 拿 fd。
@@ -242,9 +246,28 @@ class MaskProvider : ContentProvider() {
     }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        if (method == EditorWatch.METHOD) {
+            if (callingPackage == "com.miui.aod" && arg != null) {
+                extras?.getBinder("editor")?.let { EditorWatch.attach(arg, it) }
+            }
+            return Bundle.EMPTY
+        }
+        if (method == VideoDepthTransfer.REFRESH) return VideoDepthTransfer.takeRefresh(callingPackage)
+        if (method == VideoDepthTransfer.CLAIM || method == VideoDepthTransfer.COMMIT ||
+            method == VideoDepthTransfer.ACK
+        ) {
+            return VideoDepthTransfer.call(callingPackage.orEmpty(), method, arg, extras)
+        }
         val appContext = requireNotNull(context)
         val prefs = MaskPrefs(appContext)
         return when (method) {
+            METHOD_DYNAMIC -> Bundle().apply {
+                putBoolean(KEY_DYNAMIC_GLASS, prefs.dynamicGlass)
+                putBoolean(KEY_HANDLE_FOLLOW, prefs.handleFollow)
+                putBoolean(KEY_HANDLE_HIDE_HOME, prefs.handleHideHome)
+                putBoolean(KEY_DYNAMIC_LOOP, prefs.dynamicLoop)
+                putBoolean(KEY_VIDEO_FULL_AOD, prefs.videoFullAod)
+            }
             // 只读「解除景深遮挡限制」—— 与 METHOD_CONFIG 的区别是**零副作用**：
             // 不跑 syncFiles、不跑换壁纸检测、不上报。hook 侧拿不到 Context 的场景
             // （比如 DepthAvoidEvaluator$Threshold 的构造函数）也能安全调用。
@@ -524,7 +547,7 @@ class MaskProvider : ContentProvider() {
             // 改 prefs（active/key + 清基准）→ 推系统属性 → toast。
             // 区别只有文案。`disable` 内部会兜底切主线程（`call` 跑在 binder 线程）。
             METHOD_SPATIAL_AUTO_OFF -> {
-                SpatialControl.disable(appContext, "检测到壁纸变化，空间壁纸已自动关闭", expectedGeneration = extras?.getLong(KEY_HOOK_WALLPAPER_GENERATION))
+                SpatialControl.disable(appContext, appContext.getString(R.string.wallpaper_changed_off, appContext.getString(R.string.spatial)), expectedGeneration = extras?.getLong(KEY_HOOK_WALLPAPER_GENERATION))
                 // 折叠槽位空间也一起收尾（2026-12-10）。
                 if (prefs.foldSpatialKey.isNotEmpty()) FoldSpatialControl.disable(appContext)
                 Bundle.EMPTY
@@ -536,7 +559,7 @@ class MaskProvider : ContentProvider() {
             // 清 active/key + 清基准 → 推系统属性（SystemUI 轮询到 active=0 自己拆层）。
             // 服务模式不额外 `WallpaperManager.clear()` —— 系统已经把壁纸换掉了。
             METHOD_RASTER_AUTO_OFF -> {
-                RasterControl.disable(appContext, "检测到壁纸变化，光栅壁纸已自动关闭", expectedGeneration = extras?.getLong(KEY_HOOK_WALLPAPER_GENERATION))
+                RasterControl.disable(appContext, appContext.getString(R.string.wallpaper_changed_off, appContext.getString(R.string.raster)), expectedGeneration = extras?.getLong(KEY_HOOK_WALLPAPER_GENERATION))
                 // 折叠槽位光栅也一起收尾（2026-12-09）。
                 if (prefs.foldRasterGroup.isNotEmpty()) FoldRasterControl.disable(appContext)
                 Bundle.EMPTY
@@ -569,7 +592,7 @@ class MaskProvider : ContentProvider() {
 
             // **换壁纸 → 无条件关闭 Alive 壁纸**（与光栅同语义）。
             METHOD_ALIVE_AUTO_OFF -> {
-                AliveControl.disable(appContext, "检测到壁纸变化，Alive壁纸已自动关闭", expectedGeneration = extras?.getLong(KEY_HOOK_WALLPAPER_GENERATION))
+                AliveControl.disable(appContext, appContext.getString(R.string.wallpaper_changed_off, appContext.getString(R.string.alive)), expectedGeneration = extras?.getLong(KEY_HOOK_WALLPAPER_GENERATION))
                 // 折叠槽位 Alive 也一起收尾（2026-12-10）。
                 if (prefs.foldAliveId.isNotEmpty()) FoldAliveControl.disable(appContext)
                 Bundle.EMPTY
@@ -617,11 +640,11 @@ class MaskProvider : ContentProvider() {
                 val expected = extras?.getLongArray(KEY_HOOK_WALLPAPER_GENERATIONS)
                 if (expected != null) {
                     expected.getOrNull(HookWallpaperControl.Chain.SPATIAL.ordinal)
-                        ?.let { SpatialControl.disable(appContext, "因壁纸进程重启，空间壁纸已自动关闭", it) }
+                        ?.let { SpatialControl.disable(appContext, appContext.getString(R.string.wallpaper_restart_off, appContext.getString(R.string.spatial)), it) }
                     expected.getOrNull(HookWallpaperControl.Chain.RASTER.ordinal)
-                        ?.let { RasterControl.disable(appContext, "因壁纸进程重启，光栅壁纸已自动关闭", it) }
+                        ?.let { RasterControl.disable(appContext, appContext.getString(R.string.wallpaper_restart_off, appContext.getString(R.string.raster)), it) }
                     expected.getOrNull(HookWallpaperControl.Chain.ALIVE.ordinal)
-                        ?.let { AliveControl.disable(appContext, "因壁纸进程重启，Alive壁纸已自动关闭", it) }
+                        ?.let { AliveControl.disable(appContext, appContext.getString(R.string.wallpaper_restart_off, appContext.getString(R.string.alive)), it) }
                 }
                 // 折叠槽位也一起收尾（2026-12-10）。
                 if (prefs.foldSpatialKey.isNotEmpty()) FoldSpatialControl.disable(appContext)
@@ -631,12 +654,9 @@ class MaskProvider : ContentProvider() {
             }
 
             METHOD_ALIVE_AOD_OFF -> {
-                if (!AodState.enabled(appContext)) {
-                    AliveControl.disable(
-                        appContext, "息屏显示已关闭，Alive壁纸已自动关闭",
-                        extras?.getLong(KEY_HOOK_WALLPAPER_GENERATION),
-                    )
-                }
+                if (android.os.Binder.getCallingUid() != android.os.Process.SYSTEM_UID) return Bundle.EMPTY
+                val generation = extras?.getLong(KEY_HOOK_WALLPAPER_GENERATION) ?: return Bundle.EMPTY
+                AliveAodCheck.fromSystemUi(appContext, generation)
                 Bundle.EMPTY
             }
 
@@ -669,7 +689,8 @@ class MaskProvider : ContentProvider() {
         }
     }
 
-    override fun getType(uri: Uri): String = "image/png"
+    override fun getType(uri: Uri): String =
+        if (uri.pathSegments.firstOrNull() == VideoDepthTransfer.SEGMENT) "video/mp4" else "image/png"
 
     override fun query(
         uri: Uri,
@@ -704,6 +725,12 @@ class MaskProvider : ContentProvider() {
         const val METHOD_CONFIG = "config"
         /** 只读「解除景深遮挡限制」开关（零副作用，见 [call]）。 */
         const val METHOD_DEPTH = "depth"
+        const val KEY_HANDLE_FOLLOW = "handle_follow"
+        const val KEY_HANDLE_HIDE_HOME = "handle_hide_home"
+        const val METHOD_DYNAMIC = "dynamic_wallpaper_flags"
+        const val KEY_DYNAMIC_GLASS = "dynamic_glass"
+        const val KEY_DYNAMIC_LOOP = "dynamic_loop"
+        const val KEY_VIDEO_FULL_AOD = "video_full_aod"
 
         /** 「视差效果覆盖桌面」的只读查询（2026-10-21，miwallpaper 侧专用）。 */
         const val METHOD_PARALLAX_COVER = "parallax_cover"

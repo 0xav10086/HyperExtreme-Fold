@@ -952,8 +952,11 @@ private fun EffectAssetDescription(text: String) {
     )
 }
 
+@Composable
 private fun aliveStyleLabel(item: AliveItem): String =
-    ALIVE_STYLE_LABELS.getOrElse(item.style) { ALIVE_STYLE_LABELS.first() }
+    androidx.compose.ui.res.stringResource(
+        ALIVE_STYLE_LABELS.getOrElse(item.style) { ALIVE_STYLE_LABELS.first() },
+    )
 
 @Composable
 internal fun SlotThumbnail(path: String?, fallback: String = "未选择") {
