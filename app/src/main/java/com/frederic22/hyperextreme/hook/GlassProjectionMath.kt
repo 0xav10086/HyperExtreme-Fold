@@ -26,8 +26,9 @@ internal object GlassProjectionMath {
     const val MAX_STRETCH_PERCENT = 125
 
     // MIX Fold 3 (babylon) natural flat calibration (rawAngle ≈ 176.0°, reference 178.0°).
+    // DUAL_FLAT_ENTER_DEGREES is kept below 175.0° so unlocking flat at ~175° never falsely enters state 5.
     const val NATURAL_FLAT_REFERENCE = 178.0f
-    const val DUAL_FLAT_ENTER_DEGREES = 177.0f
+    const val DUAL_FLAT_ENTER_DEGREES = 173.5f
     const val DUAL_FLAT_EXIT_DEGREES = 177.5f
     const val DUAL_CLOSED_ENTER_DEGREES = 1.5f
     const val DUAL_CLOSED_EXIT_DEGREES = 0.5f
@@ -65,6 +66,89 @@ internal object GlassProjectionMath {
             else -> 0f
         }
     }
+
+    /**
+     * Complementary secondary-display geometry guard:
+     * - Under state 5 (inner primary), Display 1 MUST be the outer panel (min/max < 0.6);
+     * - Under state 6 (outer primary), Display 1 MUST be the inner panel (min/max > 0.7 && min >= 1500).
+     * Rejects stale Display 1 sizes during swap transitions and falls back to cached physical dimensions.
+     */
+    fun resolveSecondaryDisplaySize(
+        rawW: Int,
+        rawH: Int,
+        rawRotation: Int,
+        activeDeviceState: Int,
+        primaryInner: Boolean,
+        knownOuterW: Int,
+        knownOuterH: Int,
+        knownInnerW: Int,
+        knownInnerH: Int,
+    ): SecondaryDisplaySize {
+        val expectInner = when (activeDeviceState) {
+            STATE_DUAL_INNER_PRIMARY -> false
+            STATE_DUAL_OUTER_PRIMARY -> true
+            else -> !primaryInner
+        }
+        if (rawW > 0 && rawH > 0) {
+            val minDim = min(rawW, rawH)
+            val maxDim = max(rawW, rawH)
+            val ratio = minDim.toFloat() / maxDim.toFloat()
+            val valid = if (expectInner) {
+                ratio > 0.7f && minDim >= 1500
+            } else {
+                ratio < 0.6f
+            }
+            if (valid) {
+                return SecondaryDisplaySize(rawW, rawH, rawRotation and 3, expectInner, corrected = false)
+            }
+        }
+        return if (expectInner) {
+            SecondaryDisplaySize(knownInnerW, knownInnerH, 0, inner = true, corrected = true)
+        } else {
+            SecondaryDisplaySize(knownOuterW, knownOuterH, 0, inner = false, corrected = true)
+        }
+    }
+
+    /**
+     * Cross-aspect canonical UV mapping (mirrors GLSL `FOLD_FRAG` `at()`):
+     * - Wide source -> narrow dest (e.g. inner 1916×2160 -> outer 1080×2520): keeps full height (sy == py)
+     *   and center-crops horizontally; NEVER compresses Y axis.
+     * - Narrow source -> wide dest (e.g. outer 1080×2520 -> inner 1916×2160): centered equal-height projection
+     *   with soft blurred side wings indicated by [CrossAspectUv.inside].
+     */
+    fun mapCrossAspectUv(
+        px: Float,
+        py: Float,
+        srcW: Float,
+        srcH: Float,
+        srcTurn: Int,
+        dstW: Float,
+        dstH: Float,
+        dstTurn: Int,
+    ): CrossAspectUv {
+        val dstSizeW = if (dstTurn and 1 == 0) dstW else dstH
+        val dstSizeH = if (dstTurn and 1 == 0) dstH else dstW
+        val srcSizeW = if (srcTurn and 1 == 0) srcW else srcH
+        val srcSizeH = if (srcTurn and 1 == 0) srcH else srcW
+        val dstAspect = dstSizeW / max(dstSizeH, 1f)
+        val srcAspect = srcSizeW / max(srcSizeH, 1f)
+        if (dstAspect > srcAspect * 1.005f) {
+            val w = srcAspect / dstAspect
+            val sx = (px - 0.5f) / w + 0.5f
+            val edge = min(sx, 1f - sx)
+            val inside = smoothUnit((edge + 0.02f) / 0.035f)
+            return CrossAspectUv(sx, py, inside)
+        }
+        if (srcAspect > dstAspect * 1.005f) {
+            val s = dstAspect / srcAspect
+            val sx = (px - 0.5f) * s + 0.5f
+            return CrossAspectUv(sx, py, 1f)
+        }
+        return CrossAspectUv(px, py, 1f)
+    }
+
+    fun secondaryProjectionTilt(angle: Float, blocked: Boolean): Float =
+        if (blocked || !angle.isFinite()) 0f else min(angle, 180f - angle).coerceIn(0f, 24f)
 
     fun clampStretchPercent(percent: Int): Int = percent.coerceIn(0, MAX_STRETCH_PERCENT)
 
@@ -623,36 +707,57 @@ internal class GlassCoverLayoutReady {
     }
 }
 
+internal data class SecondaryDisplaySize(
+    val width: Int,
+    val height: Int,
+    val rotation: Int,
+    val inner: Boolean,
+    val corrected: Boolean,
+)
+
+internal data class CrossAspectUv(
+    val sx: Float,
+    val sy: Float,
+    val inside: Float,
+)
+
 /**
  * Dual-screen primary-display handoff blackout fade controller:
  * - Follows endpoint 7° S-curve ([GlassProjectionMath.dualHandoffDarkness]) during slow motion;
- * - Provides 90ms fast fade-out fallback for rapid slams (including in-app 5 -> 0 close);
+ * - Provides 90ms fast fade-out fallback for rapid slams on actual primary-display swaps only
+ *   (in-app 5 -> -1 unfold does NOT swap primary display and NEVER triggers blackout);
+ * - Once dimmed for a requested swap, locks in [HOLD_FOR_SWAP] (dark = 1f) until physical `swapped`
+ *   arrives (with 900ms safety timeout), preventing "black -> flash -> black" double-blinks;
  * - After physical primary swap, holds black until target frame is stable (80ms min / 280ms max),
- *   then reveals smoothly over 180ms.
+ *   then reveals smoothly once over 180ms.
  */
 internal class GlassDualHandoffFade {
     private var phase = IDLE
     private var dark = 0f
     private var startDark = 0f
     private var phaseAt = 0L
+    private var holdStartedAt = 0L
     private var switchedAt = 0L
     private var stableAt = -1L
     private var lastGeom = ""
     private var initialized = false
     private var lastInner = false
     private var lastState = -1
+    private var lastFiniteAngle = Float.NaN
 
     fun reset() {
         phase = IDLE
         dark = 0f
         startDark = 0f
         phaseAt = 0L
+        holdStartedAt = 0L
         switchedAt = 0L
         stableAt = -1L
         lastGeom = ""
         initialized = false
         lastInner = false
         lastState = -1
+        lastFiniteAngle = Float.NaN
     }
 
     fun update(
@@ -668,23 +773,32 @@ internal class GlassDualHandoffFade {
     ): Float {
         if (!enabled) {
             val prev = initialized
-            val prevInner = lastInner
+            val prevAngle = if (angle.isFinite()) angle else lastFiniteAngle
             reset()
             initialized = prev
             lastInner = inner
             lastState = activeDeviceState
             lastGeom = geometry
-            if (prev && prevInner != inner) {
-                // Keep tracking state transitions even when fade disabled
-            }
+            lastFiniteAngle = prevAngle
             return 0f
         }
 
-        val swapped = initialized && lastInner != inner
-        val rapidCloseFromDual = initialized &&
-            lastState == GlassProjectionMath.STATE_DUAL_INNER_PRIMARY &&
-            (activeDeviceState == GlassProjectionMath.STATE_CLOSED ||
-                (inApp && angle.isFinite() && angle <= closeAngle))
+        val prevInner = lastInner
+        val prevState = lastState
+        val effAngle = if (angle.isFinite()) angle else lastFiniteAngle
+        if (angle.isFinite()) lastFiniteAngle = angle
+        val swapped = initialized && prevInner != inner
+        val swapRequested = initialized && !swapped && (
+            (prevState == GlassProjectionMath.STATE_DUAL_INNER_PRIMARY &&
+                activeDeviceState == GlassProjectionMath.STATE_CLOSED && prevInner) ||
+                (prevState == GlassProjectionMath.STATE_DUAL_INNER_PRIMARY &&
+                    activeDeviceState < 0 && prevInner && effAngle.isFinite() && effAngle < 90f) ||
+                (prevState == GlassProjectionMath.STATE_DUAL_OUTER_PRIMARY &&
+                    activeDeviceState != GlassProjectionMath.STATE_DUAL_OUTER_PRIMARY &&
+                    !prevInner && effAngle.isFinite() && effAngle >= 90f) ||
+                (prevState != GlassProjectionMath.STATE_DUAL_INNER_PRIMARY &&
+                    activeDeviceState == GlassProjectionMath.STATE_DUAL_INNER_PRIMARY && !prevInner)
+            )
         initialized = true
         lastInner = inner
         lastState = activeDeviceState
@@ -700,6 +814,15 @@ internal class GlassDualHandoffFade {
         }
 
         when (phase) {
+            HOLD_FOR_SWAP -> {
+                if (now - holdStartedAt >= HOLD_FOR_SWAP_MAX_MS) {
+                    phase = REVEAL
+                    phaseAt = now
+                    startDark = 1f
+                }
+                dark = 1f
+                return 1f
+            }
             WAIT -> {
                 if (geometry != lastGeom) {
                     lastGeom = geometry
@@ -718,6 +841,21 @@ internal class GlassDualHandoffFade {
                 return 1f
             }
             REVEAL -> {
+                if (swapRequested) {
+                    val prevDark = max(dark, GlassProjectionMath.dualHandoffDarkness(angle, activeDeviceState, true))
+                    if (prevDark >= 0.99f) {
+                        phase = HOLD_FOR_SWAP
+                        holdStartedAt = now
+                        dark = 1f
+                        return 1f
+                    }
+                    phase = RAPID_DIM
+                    phaseAt = now
+                    holdStartedAt = now
+                    startDark = prevDark
+                    dark = prevDark
+                    return dark
+                }
                 val t = ((now - phaseAt) / REVEAL_MS.toFloat()).coerceIn(0f, 1f)
                 dark = startDark * (1f - GlassProjectionMath.smoothUnit(t))
                 if (t >= 1f) {
@@ -731,26 +869,37 @@ internal class GlassDualHandoffFade {
                 val t = ((now - phaseAt) / RAPID_DIM_MS.toFloat()).coerceIn(0f, 1f)
                 val ramp = startDark + (1f - startDark) * GlassProjectionMath.smoothUnit(t)
                 dark = max(endpoint, ramp)
-                if (t >= 1f && (now - phaseAt) >= RAPID_HOLD_MAX_MS) {
-                    phase = REVEAL
-                    phaseAt = now
-                    startDark = dark
+                if (t >= 1f || dark >= 0.999f) {
+                    phase = HOLD_FOR_SWAP
+                    dark = 1f
+                    return 1f
                 }
                 return dark
             }
         }
 
-        val endpoint = GlassProjectionMath.dualHandoffDarkness(angle, activeDeviceState, true)
-        if (rapidCloseFromDual && endpoint < 0.99f) {
+        if (swapRequested) {
+            val prevDark = max(dark, GlassProjectionMath.dualHandoffDarkness(angle, activeDeviceState, true))
+            if (prevDark >= 0.99f) {
+                phase = HOLD_FOR_SWAP
+                holdStartedAt = now
+                dark = 1f
+                return 1f
+            }
             phase = RAPID_DIM
             phaseAt = now
-            startDark = max(dark, endpoint)
-            dark = startDark
+            holdStartedAt = now
+            startDark = prevDark
+            dark = prevDark
             return dark
         }
-        dark = endpoint
+        dark = GlassProjectionMath.dualHandoffDarkness(angle, activeDeviceState, true)
         return dark
     }
+
+    fun isBlackout(): Boolean = phase == HOLD_FOR_SWAP || phase == WAIT || dark >= 0.999f
+
+    fun isRevealing(): Boolean = phase == REVEAL
 
     fun active(): Boolean = phase != IDLE || dark > 0.001f
 
@@ -758,7 +907,7 @@ internal class GlassDualHandoffFade {
 
     companion object {
         const val RAPID_DIM_MS = 90L
-        const val RAPID_HOLD_MAX_MS = 220L
+        const val HOLD_FOR_SWAP_MAX_MS = 900L
         const val MIN_WAIT_MS = 80L
         const val STABLE_MS = 60L
         const val MAX_WAIT_MS = 280L
@@ -767,6 +916,7 @@ internal class GlassDualHandoffFade {
         private const val WAIT = 1
         private const val REVEAL = 2
         private const val RAPID_DIM = 3
+        private const val HOLD_FOR_SWAP = 4
     }
 }
 

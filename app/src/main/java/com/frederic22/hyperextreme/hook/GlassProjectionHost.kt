@@ -23,9 +23,11 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Point
+import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -217,6 +219,16 @@ internal object GlassProjectionHost {
         @Volatile
         private var surfaceGen = 0
 
+        // Cached canonical portrait physical dimensions for complementary secondary-display guard
+        @Volatile
+        private var knownOuterW = 1080
+        @Volatile
+        private var knownOuterH = 2520
+        @Volatile
+        private var knownInnerW = 1916
+        @Volatile
+        private var knownInnerH = 2160
+
         // Secondary display overlay (`he-glass-secondary` on Display 1)
         @Volatile
         private var secDisplayId = -1
@@ -225,7 +237,16 @@ internal object GlassProjectionHost {
         @Volatile
         private var secHeight = 2520
         @Volatile
+        private var secRotation = Surface.ROTATION_0
+        @Volatile
+        private var secRawWidth = 0
+        @Volatile
+        private var secRawHeight = 0
+        @Volatile
+        private var secRawRotation = Surface.ROTATION_0
+        @Volatile
         private var secDisplayOn = false
+        private var lastSecCorrectedKey = ""
         private val secOutputSurfaceRef = AtomicReference<Surface?>(null)
         @Volatile
         private var secSurfaceGen = 0
@@ -254,7 +275,7 @@ internal object GlassProjectionHost {
 
         // Snapshot persistence state
         private val diskWriteCooldown = HashMap<String, Long>()
-        private val pendingDiskBitmaps = HashMap<String, Bitmap>()
+        private val pendingDiskBitmaps = HashMap<String, PendingDiskSnap>()
         private val pendingDiskLock = Any()
         private var slowReadStreak = 0
         private var readPixelsTripped = false
@@ -433,7 +454,7 @@ internal object GlassProjectionHost {
             sensorThread = null
             sensorHandler = null
             synchronized(pendingDiskLock) {
-                pendingDiskBitmaps.values.forEach { runCatching { if (!it.isRecycled) it.recycle() } }
+                pendingDiskBitmaps.values.forEach { runCatching { if (!it.bitmap.isRecycled) it.bitmap.recycle() } }
                 pendingDiskBitmaps.clear()
             }
             HookRuntime.log("GLASS 引擎已停止")
@@ -486,7 +507,18 @@ internal object GlassProjectionHost {
             val h = pt.y
             val rot = d.rotation
             val stateOn = d.state == Display.STATE_ON
-            val inner = min(w, h) >= 1500
+            val minDim = min(w, h)
+            val maxDim = max(w, h)
+            val inner = minDim >= 1500
+            if (minDim > 0 && maxDim > 0) {
+                if (inner) {
+                    knownInnerW = minDim
+                    knownInnerH = maxDim
+                } else if (minDim.toFloat() / maxDim.toFloat() < 0.6f) {
+                    knownOuterW = minDim
+                    knownOuterH = maxDim
+                }
+            }
             val changed = w != screenWidth || h != screenHeight || rot != displayRotation || inner != innerDisplay
             screenWidth = w
             screenHeight = h
@@ -496,10 +528,25 @@ internal object GlassProjectionHost {
                 innerDisplay = inner
                 sceneStartedAt = SystemClock.uptimeMillis()
                 HookRuntime.log("GLASS 几何变化：${w}×${h} rot=$rot inner=$inner stateOn=$stateOn")
+                refreshSecondaryDisplay(syncWindow = false)
             }
         }
 
-        private fun refreshSecondaryDisplay() {
+        private fun readDisplayRawSize(display: Display): Triple<Int, Int, Int> {
+            val rot = display.rotation and 3
+            val mode = runCatching { display.mode }.getOrNull()
+            if (mode != null && mode.physicalWidth > 0 && mode.physicalHeight > 0) {
+                val mw = mode.physicalWidth
+                val mh = mode.physicalHeight
+                return if (rot % 2 == 1) Triple(mh, mw, rot) else Triple(mw, mh, rot)
+            }
+            val pt = Point()
+            @Suppress("DEPRECATION")
+            display.getRealSize(pt)
+            return Triple(pt.x, pt.y, rot)
+        }
+
+        private fun refreshSecondaryDisplay(syncWindow: Boolean = true) {
             val dm = displayManager ?: return
             val displays = runCatching { dm.displays }.getOrNull().orEmpty()
             val getType = runCatching { Display::class.java.getMethod("getType") }.getOrNull()
@@ -515,30 +562,70 @@ internal object GlassProjectionHost {
                 if (secDisplayId >= 0 || secOverlayView != null) {
                     secDisplayId = -1
                     secDisplayOn = false
-                    mainHandler.post { detachSecondaryOverlayWindow("no_secondary_display") }
+                    lastSecCorrectedKey = ""
+                    if (syncWindow) {
+                        mainHandler.post { detachSecondaryOverlayWindow("no_secondary_display") }
+                    }
                 }
                 return
             }
-            val pt = Point()
-            @Suppress("DEPRECATION")
-            sec.getRealSize(pt)
+            val (rawW, rawH, rawRot) = readDisplayRawSize(sec)
+            secRawWidth = rawW
+            secRawHeight = rawH
+            secRawRotation = rawRot
+            val resolved = GlassProjectionMath.resolveSecondaryDisplaySize(
+                rawW = rawW,
+                rawH = rawH,
+                rawRotation = rawRot,
+                activeDeviceState = activeDeviceState,
+                primaryInner = innerDisplay,
+                knownOuterW = knownOuterW,
+                knownOuterH = knownOuterH,
+                knownInnerW = knownInnerW,
+                knownInnerH = knownInnerH,
+            )
+            if (!resolved.corrected) {
+                val minDim = min(resolved.width, resolved.height)
+                val maxDim = max(resolved.width, resolved.height)
+                if (resolved.inner) {
+                    knownInnerW = minDim
+                    knownInnerH = maxDim
+                } else {
+                    knownOuterW = minDim
+                    knownOuterH = maxDim
+                }
+                lastSecCorrectedKey = ""
+            } else {
+                val key = "${rawW}x${rawH}:$rawRot:$activeDeviceState:${resolved.width}x${resolved.height}"
+                if (key != lastSecCorrectedKey) {
+                    lastSecCorrectedKey = key
+                    HookRuntime.log(
+                        "GLASS 副屏尺寸滞后修正：raw=${rawW}×${rawH} rot=$rawRot state=$activeDeviceState → " +
+                            "${resolved.width}×${resolved.height} inner=${resolved.inner}",
+                    )
+                }
+            }
             val isOn = sec.state == Display.STATE_ON
             secDisplayId = sec.displayId
-            if (pt.x > 0 && pt.y > 0) {
-                secWidth = pt.x
-                secHeight = pt.y
-            }
+            secWidth = resolved.width
+            secHeight = resolved.height
+            secRotation = resolved.rotation
             val prevOn = secDisplayOn
             secDisplayOn = isOn
             if (prevOn != isOn) {
-                HookRuntime.log("GLASS 副屏状态：id=${sec.displayId} ${secWidth}×${secHeight} stateOn=$isOn")
+                HookRuntime.log(
+                    "GLASS 副屏状态：id=${sec.displayId} ${secWidth}×${secHeight} rot=$secRotation " +
+                        "inner=${resolved.inner} corrected=${resolved.corrected} stateOn=$isOn",
+                )
             }
-            // REDLINE #5: Destroy he-glass-secondary IMMEDIATELY when Display 1 leaves STATE_ON.
-            mainHandler.post {
-                if (isOn && cfg.dualScreen && running.get() && screenOn) {
-                    attachSecondaryOverlayWindow(sec)
-                } else {
-                    detachSecondaryOverlayWindow("state_off_or_disabled")
+            if (syncWindow) {
+                // REDLINE #5: Destroy he-glass-secondary IMMEDIATELY when Display 1 leaves STATE_ON.
+                mainHandler.post {
+                    if (isOn && cfg.dualScreen && running.get() && screenOn) {
+                        attachSecondaryOverlayWindow(sec)
+                    } else {
+                        detachSecondaryOverlayWindow("state_off_or_disabled")
+                    }
                 }
             }
         }
@@ -732,6 +819,7 @@ internal object GlassProjectionHost {
                         holder.surface.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
                     }
                     applyLayerFlags(sv, "secSurfaceCreated", withBlackout = false)
+                    refreshSecondaryDisplay(syncWindow = false)
                     secOutputSurfaceRef.set(holder.surface)
                     secSurfaceGen++
                     wake()
@@ -739,6 +827,7 @@ internal object GlassProjectionHost {
 
                 override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
                     applyLayerFlags(sv, "secSurfaceChanged", withBlackout = false)
+                    refreshSecondaryDisplay(syncWindow = false)
                     secOutputSurfaceRef.set(holder.surface)
                     wake()
                 }
@@ -944,35 +1033,87 @@ internal object GlassProjectionHost {
 
         // ─────────────────────── Snapshot Disk I/O ───────────────────────
 
+        private data class SlotMeta(val width: Int, val height: Int, val turn: Int)
+
+        private data class PendingDiskSnap(val bitmap: Bitmap, val width: Int, val height: Int, val turn: Int)
+
+        private fun defaultSlotMeta(slot: String): SlotMeta =
+            if (slot.startsWith("inner_")) SlotMeta(knownInnerW, knownInnerH, 0)
+            else SlotMeta(knownOuterW, knownOuterH, 0)
+
         private fun snapshotFile(slot: String) = File(ctx.cacheDir, "glass_snap_$slot.jpg")
         private fun snapshotMetaFile(slot: String) = File(ctx.cacheDir, "glass_snap_$slot.meta")
 
-        private fun loadSnapshotFallbackBitmap(slot: String): Bitmap? {
-            // 1. Prefer persisted disk snapshot
+        private fun parseSlotMeta(slot: String): SlotMeta {
+            val fallback = defaultSlotMeta(slot)
+            val metaFile = snapshotMetaFile(slot)
+            if (!metaFile.isFile) return fallback
+            return runCatching {
+                val parts = metaFile.readText().trim().split(':')
+                if (parts.size >= 3) {
+                    val dims = parts[0].split('x')
+                    val w = dims.getOrNull(0)?.toIntOrNull() ?: 0
+                    val h = dims.getOrNull(1)?.toIntOrNull() ?: 0
+                    val t = parts[1].toIntOrNull() ?: 0
+                    if (w > 0 && h > 0) SlotMeta(w, h, t and 3) else fallback
+                } else {
+                    fallback
+                }
+            }.getOrDefault(fallback)
+        }
+
+        private fun alignFallbackBitmapToPyramid(raw: Bitmap, meta: SlotMeta): Bitmap {
+            val aligned = Bitmap.createBitmap(bufferSize, bufferSize, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(aligned)
+            canvas.drawColor(Color.BLACK)
+            val longest = max(meta.width, meta.height).toFloat().coerceAtLeast(1f)
+            val extW = meta.width / longest
+            val extH = meta.height / longest
+            val dstW = bufferSize * extW * GlassBlurPyramid.CONTENT_SCALE
+            val dstH = bufferSize * extH * GlassBlurPyramid.CONTENT_SCALE
+            val left = (bufferSize - dstW) / 2f
+            val top = (bufferSize - dstH) / 2f
+            // COPY_FRAG stores bottom-up (row 0 = bottom of screen), so flip upright wallpaper vertically.
+            canvas.save()
+            canvas.scale(1f, -1f, bufferSize / 2f, bufferSize / 2f)
+            canvas.drawBitmap(raw, null, RectF(left, top, left + dstW, top + dstH), null)
+            canvas.restore()
+            return aligned
+        }
+
+        private fun loadSnapshotFallbackBitmap(slot: String): Pair<Bitmap, SlotMeta>? {
+            // 1. Prefer persisted disk snapshot (already in COPY_FRAG pyramid layout)
             val f = snapshotFile(slot)
             if (f.isFile && f.length() > 0L) {
                 val bmp = runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
-                if (bmp != null) return bmp
+                if (bmp != null) return bmp to parseSlotMeta(slot)
             }
             // 2. Fallback to MaskProvider foldslot/<slot> (bypasses theme_magic SELinux MCS)
-            return runCatching {
+            val raw = runCatching {
                 val uri = Uri.parse("content://${MaskProvider.AUTHORITY}/${MaskProvider.FOLDSLOT_SEGMENT}/$slot")
                 ctx.contentResolver.openInputStream(uri)?.use { stream ->
                     val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
                     BitmapFactory.decodeStream(stream, null, opts)
                 }
-            }.getOrNull()
+            }.getOrNull() ?: return null
+            val meta = defaultSlotMeta(slot)
+            return try {
+                alignFallbackBitmapToPyramid(raw, meta) to meta
+            } finally {
+                if (!raw.isRecycled) raw.recycle()
+            }
         }
 
-        private fun enqueueSnapshotDiskWrite(slot: String, bmp: Bitmap) {
+        private fun enqueueSnapshotDiskWrite(slot: String, bmp: Bitmap, srcW: Int, srcH: Int, srcTurn: Int) {
+            val item = PendingDiskSnap(bmp, srcW, srcH, srcTurn and 3)
             synchronized(pendingDiskLock) {
-                pendingDiskBitmaps.put(slot, bmp)?.let { old ->
-                    runCatching { if (!old.isRecycled) old.recycle() }
+                pendingDiskBitmaps.put(slot, item)?.let { old ->
+                    runCatching { if (!old.bitmap.isRecycled) old.bitmap.recycle() }
                 }
                 if (snapshotDiskThread?.isAlive == true) return
                 val t = Thread({
                     while (running.get()) {
-                        val next: Pair<String, Bitmap>? = synchronized(pendingDiskLock) {
+                        val next: Pair<String, PendingDiskSnap>? = synchronized(pendingDiskLock) {
                             val it = pendingDiskBitmaps.entries.iterator()
                             if (it.hasNext()) {
                                 val e = it.next()
@@ -981,17 +1122,17 @@ internal object GlassProjectionHost {
                             } else null
                         }
                         if (next == null) break
-                        val (s, bitmap) = next
+                        val (s, snap) = next
                         try {
                             val out = snapshotFile(s)
                             FileOutputStream(out).use { fos ->
-                                bitmap.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+                                snap.bitmap.compress(Bitmap.CompressFormat.JPEG, 82, fos)
                             }
-                            snapshotMetaFile(s).writeText("${bitmap.width}x${bitmap.height}:${System.currentTimeMillis()}")
+                            snapshotMetaFile(s).writeText("${snap.width}x${snap.height}:${snap.turn}:${System.currentTimeMillis()}")
                         } catch (t: Throwable) {
                             HookRuntime.log("GLASS 快照写盘失败($s)：${t.message}")
                         } finally {
-                            runCatching { if (!bitmap.isRecycled) bitmap.recycle() }
+                            runCatching { if (!snap.bitmap.isRecycled) snap.bitmap.recycle() }
                         }
                     }
                 }, "he-glass-snap-io").apply { isDaemon = true }
@@ -1119,7 +1260,6 @@ internal object GlassProjectionHost {
             var boundSecSurfaceGen = -1
 
             var program = 0
-            var secProgram = 0
             var pyramid: GlassBlurPyramid? = null
             var secPyramid: GlassBlurPyramid? = null
             var mirror: VirtualDisplay? = null
@@ -1128,6 +1268,7 @@ internal object GlassProjectionHost {
             var oesTex = 0
             val sourceReady = AtomicBoolean(false)
             val snapTex = HashMap<String, Int>()
+            val snapMeta = HashMap<String, SlotMeta>()
             val snapReady = HashSet<String>()
             var readBuffer: ByteBuffer? = null
 
@@ -1179,17 +1320,13 @@ internal object GlassProjectionHost {
                 val uCrop = GLES20.glGetUniformLocation(program, "crop")
                 val uInner = GLES20.glGetUniformLocation(program, "inner")
                 val uTurn = GLES20.glGetUniformLocation(program, "turn")
+                val uSourceTurn = GLES20.glGetUniformLocation(program, "sourceTurn")
                 val uOpacity = GLES20.glGetUniformLocation(program, "opacity")
                 val uStrength = GLES20.glGetUniformLocation(program, "blurStrength")
                 val uScreen = GLES20.glGetUniformLocation(program, "screen")
+                val uSourceScreen = GLES20.glGetUniformLocation(program, "sourceScreen")
                 val uDarkness = GLES20.glGetUniformLocation(program, "screenDarkness")
                 val uFade = GLES20.glGetUniformLocation(program, "screenFadeActive")
-
-                secProgram = GlassBlurPyramid.buildProgram(GlassBlurPyramid.SECONDARY_FRAG)
-                val sSrc = GLES20.glGetUniformLocation(secProgram, "srcScreen")
-                val sDst = GLES20.glGetUniformLocation(secProgram, "dstScreen")
-                val sBlur = GLES20.glGetUniformLocation(secProgram, "edgeBlur")
-                val sDark = GLES20.glGetUniformLocation(secProgram, "screenDarkness")
 
                 val textures = IntArray(1)
                 GLES20.glGenTextures(1, textures, 0)
@@ -1224,10 +1361,11 @@ internal object GlassProjectionHost {
                 for (slot in SLOTS) {
                     val tex = pyramid.createSnapshotTexture()
                     snapTex[slot] = tex
-                    loadSnapshotFallbackBitmap(slot)?.let { bmp ->
+                    loadSnapshotFallbackBitmap(slot)?.let { (bmp, meta) ->
                         try {
                             secPyramid.uploadLevel0Bitmap(bmp)
                             secPyramid.copyLevel0To(tex)
+                            snapMeta[slot] = meta
                             snapReady.add(slot)
                         } finally {
                             if (!bmp.isRecycled) bmp.recycle()
@@ -1390,7 +1528,7 @@ internal object GlassProjectionHost {
                     val coverToken = screenFade.token()
                     val fadeActive = if (c.dualScreen) dualFade.active() else screenFade.active()
                     val darkness = if (c.dualScreen) dualDarkness else screenFade.darkness()
-                    val fullBlackout = if (c.dualScreen) darkness >= 0.999f else screenFade.backing()
+                    val fullBlackout = if (c.dualScreen) dualFade.isBlackout() else screenFade.backing()
                     setBlackoutVisible(fullBlackout)
 
                     val coverReady = if (!c.dualScreen) {
@@ -1420,8 +1558,6 @@ internal object GlassProjectionHost {
                     val finalTilt = tilt * motion
                     val opacity = when {
                         waitingForCover -> 0f
-                        // REDLINE #4: Never pass inner=true fold-frag slice during dual-screen handoff fade.
-                        c.dualScreen && darkness > 0.001f -> 0f
                         else -> GlassProjectionMath.onsetOpacity(endpoint) * GlassFoldReturnMotion.coverage(amount)
                     }
 
@@ -1451,6 +1587,7 @@ internal object GlassProjectionHost {
                             val slot = currentSlot()
                             snapTex[slot]?.let { dst ->
                                 pyramid.copyLevel0To(dst)
+                                snapMeta[slot] = SlotMeta(sw, sh, turn)
                                 snapReady.add(slot)
                             }
                             if (!readPixelsTripped) {
@@ -1476,7 +1613,7 @@ internal object GlassProjectionHost {
                                         val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
                                         buf.position(0)
                                         bmp.copyPixelsFromBuffer(buf)
-                                        enqueueSnapshotDiskWrite(slot, bmp)
+                                        enqueueSnapshotDiskWrite(slot, bmp, sw, sh, turn)
                                     }
                                 }
                             }
@@ -1513,17 +1650,27 @@ internal object GlassProjectionHost {
                             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                             EGL14.eglSwapBuffers(eglDisplay, eglWindow)
                         }
-                    } else if (c.dualScreen && darkness > 0.001f) {
-                        // Full-screen smooth handoff blackout fade (no FOLD_FRAG slice truncation!)
+                    } else if (c.dualScreen && dualFade.isBlackout()) {
+                        // Locked solid black during HOLD_FOR_SWAP / WAIT / darkness >= 0.999f.
+                        drawGate.reset()
                         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
                         GLES20.glViewport(0, 0, bufferSize, bufferSize)
-                        val a = darkness.coerceIn(0f, 1f)
-                        GLES20.glClearColor(0f, 0f, 0f, a)
+                        GLES20.glClearColor(0f, 0f, 0f, 1f)
+                        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                        EGL14.eglSwapBuffers(eglDisplay, eglWindow)
+                    } else if (c.dualScreen && darkness > 0.001f && (!hasTexture || pyramidGeometry != sourceGeomKey)) {
+                        // Fallback scrim if revealing before a fresh texture matching the new geometry arrives.
+                        drawGate.reset()
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                        GLES20.glViewport(0, 0, bufferSize, bufferSize)
+                        GLES20.glClearColor(0f, 0f, 0f, darkness.coerceIn(0f, 1f))
                         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                         EGL14.eglSwapBuffers(eglDisplay, eglWindow)
                     } else if (!hasTexture) {
                         if (darkness > 0.999f) {
+                            drawGate.reset()
                             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                            GLES20.glViewport(0, 0, bufferSize, bufferSize)
                             GLES20.glClearColor(0f, 0f, 0f, 1f)
                             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                             EGL14.eglSwapBuffers(eglDisplay, eglWindow)
@@ -1531,24 +1678,25 @@ internal object GlassProjectionHost {
                     } else {
                         val crop = GlassProjectionMath.cropFraction(eased, inner, c.stretchPercent) * motion
                         val strength = (c.blurPercent / 100f).coerceIn(0f, 2f)
+                        val primaryFade = if (fadeActive || (c.dualScreen && darkness > 0.001f)) 1f else 0f
                         if (drawGate.draw(
                                 consumedSource, sceneChanged || coverReady,
-                                sw, sh, turn, inner, fadeActive,
+                                sw, sh, turn, inner, primaryFade > 0.5f,
                                 finalTilt, crop, opacity, darkness, strength,
                             )
                         ) {
                             pyramid.bind(program, bufferSize, bufferSize)
-                            if (drawGate.parametersChanged) {
-                                GLES20.glUniform1f(uTilt, Math.toRadians(finalTilt.toDouble()).toFloat())
-                                GLES20.glUniform1f(uCrop, crop)
-                                GLES20.glUniform1f(uInner, if (inner) 1f else 0f)
-                                GLES20.glUniform1f(uTurn, turn.toFloat())
-                                GLES20.glUniform1f(uOpacity, opacity)
-                                GLES20.glUniform1f(uStrength, strength)
-                                GLES20.glUniform2f(uScreen, sw.toFloat(), sh.toFloat())
-                                GLES20.glUniform1f(uDarkness, darkness)
-                                GLES20.glUniform1f(uFade, if (fadeActive) 1f else 0f)
-                            }
+                            GLES20.glUniform1f(uTilt, Math.toRadians(finalTilt.toDouble()).toFloat())
+                            GLES20.glUniform1f(uCrop, crop)
+                            GLES20.glUniform1f(uInner, if (inner) 1f else 0f)
+                            GLES20.glUniform1f(uTurn, turn.toFloat())
+                            GLES20.glUniform1f(uSourceTurn, turn.toFloat())
+                            GLES20.glUniform1f(uOpacity, opacity)
+                            GLES20.glUniform1f(uStrength, strength)
+                            GLES20.glUniform2f(uScreen, sw.toFloat(), sh.toFloat())
+                            GLES20.glUniform2f(uSourceScreen, sw.toFloat(), sh.toFloat())
+                            GLES20.glUniform1f(uDarkness, darkness)
+                            GLES20.glUniform1f(uFade, primaryFade)
                             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
                             if (EGL14.eglSwapBuffers(eglDisplay, eglWindow) && coverReady && coverToken != 0L) {
                                 screenFade.contentReady(coverToken, now)
@@ -1556,32 +1704,74 @@ internal object GlassProjectionHost {
                         }
                     }
 
-                    // Render secondary window (`he-glass-secondary` on Display 1) when active
+                    // Render secondary window (`he-glass-secondary` on Display 1) via unified FOLD_FRAG
                     if (secActive) {
+                        val secResolved = GlassProjectionMath.resolveSecondaryDisplaySize(
+                            rawW = secRawWidth,
+                            rawH = secRawHeight,
+                            rawRotation = secRawRotation,
+                            activeDeviceState = activeDeviceState,
+                            primaryInner = inner,
+                            knownOuterW = knownOuterW,
+                            knownOuterH = knownOuterH,
+                            knownInnerW = knownInnerW,
+                            knownInnerH = knownInnerH,
+                        )
+                        val secW = secResolved.width
+                        val secH = secResolved.height
+                        val secRot = secResolved.rotation
+                        val secInner = secResolved.inner
                         val secTarget = targetSecondarySlot()
                         val useLiveMirror = activeDeviceState == GlassProjectionMath.STATE_DUAL_INNER_PRIMARY && inApp
                         if (EGL14.eglMakeCurrent(eglDisplay, secEglWindow, secEglWindow, eglContext)) {
-                            val activePyr = if (useLiveMirror && hasTexture) {
-                                pyramid
-                            } else {
-                                if (secTarget != lastSecSlot && snapReady.contains(secTarget)) {
-                                    snapTex[secTarget]?.let { src ->
-                                        secPyramid.updateFromLevel0Tex(src)
-                                        lastSecSlot = secTarget
-                                    }
-                                }
-                                if (snapReady.contains(secTarget)) secPyramid else if (hasTexture) pyramid else null
-                            }
-                            if (activePyr != null) {
-                                activePyr.bind(secProgram, bufferSize, bufferSize)
-                                val srcW = if (useLiveMirror) sw.toFloat() else secWidth.toFloat()
-                                val srcH = if (useLiveMirror) sh.toFloat() else secHeight.toFloat()
-                                GLES20.glUniform2f(sSrc, srcW, srcH)
-                                GLES20.glUniform2f(sDst, secWidth.toFloat(), secHeight.toFloat())
-                                GLES20.glUniform1f(sBlur, (c.blurPercent / 100f).coerceIn(0f, 2f) * 2.5f)
-                                GLES20.glUniform1f(sDark, dualDarkness)
-                                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                            if (c.dualScreen && dualFade.isBlackout()) {
+                                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                                GLES20.glViewport(0, 0, bufferSize, bufferSize)
+                                GLES20.glClearColor(0f, 0f, 0f, 1f)
+                                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                                 EGL14.eglSwapBuffers(eglDisplay, secEglWindow)
+                            } else {
+                                var activePyr: GlassBlurPyramid? = null
+                                var srcW = sw
+                                var srcH = sh
+                                var srcTurn = turn
+                                if (useLiveMirror && hasTexture) {
+                                    activePyr = pyramid
+                                } else if (snapReady.contains(secTarget)) {
+                                    if (secTarget != lastSecSlot) {
+                                        snapTex[secTarget]?.let { src ->
+                                            secPyramid.updateFromLevel0Tex(src)
+                                            lastSecSlot = secTarget
+                                        }
+                                    }
+                                    val meta = snapMeta[secTarget] ?: defaultSlotMeta(secTarget)
+                                    activePyr = secPyramid
+                                    srcW = meta.width
+                                    srcH = meta.height
+                                    srcTurn = meta.turn
+                                } else if (hasTexture) {
+                                    activePyr = pyramid
+                                }
+                                if (activePyr != null) {
+                                    val secTurn = GlassProjectionMath.turn(secInner, secRot, secW, secH)
+                                    val secTilt = GlassProjectionMath.secondaryProjectionTilt(eased, poseBlocked || held)
+                                    val secStrength = (c.blurPercent / 100f).coerceIn(0f, 2f)
+                                    activePyr.bind(program, bufferSize, bufferSize)
+                                    GLES20.glUniform1f(uTilt, Math.toRadians(secTilt.toDouble()).toFloat())
+                                    GLES20.glUniform1f(uCrop, 0f)
+                                    GLES20.glUniform1f(uInner, if (secInner) 1f else 0f)
+                                    GLES20.glUniform1f(uTurn, secTurn.toFloat())
+                                    GLES20.glUniform1f(uSourceTurn, srcTurn.toFloat())
+                                    GLES20.glUniform1f(uOpacity, 1f)
+                                    GLES20.glUniform1f(uStrength, secStrength)
+                                    GLES20.glUniform2f(uScreen, secW.toFloat(), secH.toFloat())
+                                    GLES20.glUniform2f(uSourceScreen, srcW.toFloat(), srcH.toFloat())
+                                    GLES20.glUniform1f(uDarkness, dualDarkness)
+                                    GLES20.glUniform1f(uFade, 1f)
+                                    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                                    EGL14.eglSwapBuffers(eglDisplay, secEglWindow)
+                                    drawGate.reset()
+                                }
                             }
                         }
                         EGL14.eglMakeCurrent(eglDisplay, eglWindow, eglWindow, eglContext)
@@ -1618,7 +1808,6 @@ internal object GlassProjectionHost {
                 }
                 runCatching { secPyramid?.close() }
                 runCatching { pyramid?.close() }
-                runCatching { if (secProgram != 0) GLES20.glDeleteProgram(secProgram) }
                 runCatching { if (program != 0) GLES20.glDeleteProgram(program) }
                 runCatching { if (oesTex != 0) GLES20.glDeleteTextures(1, intArrayOf(oesTex), 0) }
                 runCatching {

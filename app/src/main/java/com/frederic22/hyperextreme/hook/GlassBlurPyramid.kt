@@ -258,51 +258,6 @@ internal class GlassBlurPyramid(size: Int, private val vertices: FloatBuffer) {
             "precision highp float;uniform sampler2D source;varying vec2 uv;" +
                 "void main(){gl_FragColor=texture2D(source,vec2(uv.x,1.-uv.y));}"
 
-        /**
-         * Secondary-display projection shader:
-         * - Maps source content centered without stretching or mirroring;
-         * - When aspect ratios differ (e.g. inner 1916×2160 mirrored to outer 1080×2520 or vice versa),
-         *   fills uncovered wings with soft blurred edge wings (`edgeBlur`) and smooth feathering.
-         */
-        const val SECONDARY_FRAG =
-            "precision highp float;" +
-                "uniform sampler2D level0,level1,level2,level3,level4,level5,level6;" +
-                "uniform float contentScale,edgeBlur,screenDarkness;" +
-                "uniform vec2 srcScreen,dstScreen;" +
-                "varying vec2 uv;" +
-                "vec3 sampleLvl(vec2 p,float l){" +
-                "vec3 c;if(l<.5)c=texture2D(level0,p).rgb;else if(l<1.5)c=texture2D(level1,p).rgb;" +
-                "else if(l<2.5)c=texture2D(level2,p).rgb;else if(l<3.5)c=texture2D(level3,p).rgb;" +
-                "else if(l<4.5)c=texture2D(level4,p).rgb;else if(l<5.5)c=texture2D(level5,p).rgb;" +
-                "else c=texture2D(level6,p).rgb;return c;}" +
-                "vec2 toPyramid(vec2 p){vec2 ext=srcScreen/max(srcScreen.x,srcScreen.y);" +
-                "vec2 q=(1.-ext)*.5+clamp(p,0.,1.)*ext;q=(1.-contentScale)*.5+q*contentScale;" +
-                "q.y=1.-q.y;return q;}" +
-                "void main(){" +
-                "if(screenDarkness>.999){gl_FragColor=vec4(0.,0.,0.,1.);return;}" +
-                "float srcAspect=srcScreen.x/max(srcScreen.y,1.);" +
-                "float dstAspect=dstScreen.x/max(dstScreen.y,1.);" +
-                "vec2 mapped=uv;" +
-                "float inside=1.;" +
-                "if(dstAspect>srcAspect){" +
-                "  float w=srcAspect/dstAspect;" +
-                "  mapped.x=(uv.x-.5)/w+.5;" +
-                "  float edge=min(mapped.x,1.-mapped.x);" +
-                "  inside=smoothstep(-.02,.015,edge);" +
-                "}else if(dstAspect<srcAspect){" +
-                "  float h=dstAspect/srcAspect;" +
-                "  mapped.y=(uv.y-.5)/h+.5;" +
-                "  float edge=min(mapped.y,1.-mapped.y);" +
-                "  inside=smoothstep(-.02,.015,edge);" +
-                "}" +
-                "vec3 crisp=sampleLvl(toPyramid(mapped),clamp(edgeBlur*.25,0.,2.));" +
-                "vec2 cover=uv;" +
-                "if(dstAspect>srcAspect){float s=srcAspect/dstAspect;cover.y=(uv.y-.5)*s+.5;}" +
-                "else{float s=dstAspect/srcAspect;cover.x=(uv.x-.5)*s+.5;}" +
-                "vec3 wing=sampleLvl(toPyramid(cover),clamp(max(edgeBlur,4.5),0.,6.))*.78;" +
-                "vec3 outC=mix(wing,crisp,inside)*(1.-screenDarkness);" +
-                "gl_FragColor=vec4(outC,1.);}"
-
         private const val BLUR_FRAG =
             "precision highp float;uniform sampler2D source;uniform vec2 stepSize;varying vec2 uv;" +
                 "vec3 read(vec2 p){return pow(texture2D(source,p).rgb,vec3(2.2));}" +
@@ -311,16 +266,43 @@ internal class GlassBlurPyramid(size: Int, private val vertices: FloatBuffer) {
                 "c+=(read(p+stepSize*3.230769231)+read(p-stepSize*3.230769231))*.070270270;" +
                 "gl_FragColor=vec4(pow(max(c,vec3(0.)),vec3(1./2.2)),1.);}"
 
+        /**
+         * Unified glass projection shader serving both primary and secondary displays:
+         * - Maps source content via `sourceScreen` + `sourceTurn` into destination `screen` + `turn`;
+         * - Narrow source -> wide dest (e.g. outer 1080×2520 -> inner 1916×2160): centered equal-height
+         *   with soft blurred side wings (no mirroring, no stretching);
+         * - Wide source -> narrow dest (e.g. inner 1916×2160 -> outer 1080×2520): keeps full height
+         *   and center-crops horizontally (NEVER compresses Y axis).
+         */
         const val FOLD_FRAG =
             "precision highp float;" +
                 "uniform sampler2D level0,level1,level2,level3,level4,level5,level6;" +
                 "uniform float bufferSize,contentScale,canvasSize;" +
-                "uniform float tilt,crop,inner,turn,opacity,blurStrength,spillFraction,hingeDistanceFraction,screenDarkness,screenFadeActive;" +
-                "uniform vec2 screen;varying vec2 uv;" +
+                "uniform float tilt,crop,inner,turn,sourceTurn,opacity,blurStrength,spillFraction,hingeDistanceFraction,screenDarkness,screenFadeActive;" +
+                "uniform vec2 screen,sourceScreen;varying vec2 uv;" +
                 "vec2 canonical(vec2 p){if(turn<.5)return p;if(turn<1.5)return vec2(1.-p.y,p.x);if(turn<2.5)return vec2(1.-p.x,1.-p.y);return vec2(p.y,1.-p.x);}" +
-                "vec2 toScreen(vec2 p){if(turn<.5)return p;if(turn<1.5)return vec2(p.y,1.-p.x);if(turn<2.5)return vec2(1.-p.x,1.-p.y);return vec2(1.-p.y,p.x);}" +
+                "vec2 toSourceScreen(vec2 p){if(sourceTurn<.5)return p;if(sourceTurn<1.5)return vec2(p.y,1.-p.x);if(sourceTurn<2.5)return vec2(1.-p.x,1.-p.y);return vec2(1.-p.y,p.x);}" +
                 "vec3 layer(vec2 p,float l){vec3 c;if(l<.5)c=texture2D(level0,p).rgb;else if(l<1.5)c=texture2D(level1,p).rgb;else if(l<2.5)c=texture2D(level2,p).rgb;else if(l<3.5)c=texture2D(level3,p).rgb;else if(l<4.5)c=texture2D(level4,p).rgb;else if(l<5.5)c=texture2D(level5,p).rgb;else c=texture2D(level6,p).rgb;return pow(c,vec3(2.2));}" +
-                "vec3 at(vec2 p,float sigma){p=toScreen(p);vec2 extent=screen/max(screen.x,screen.y);p=(1.-extent)*.5+p*extent;p=(1.-contentScale)*.5+p*contentScale;p.y=1.-p.y;float variance=sigma*sigma;float l=clamp(.5*log2(1.+3.*variance/2.854),0.,6.);float lo=floor(l);float a=2.854*(pow(4.,lo)-1.)/3.;float b=2.854*(pow(4.,min(lo+1.,6.))-1.)/3.;float f=clamp((variance-a)/max(b-a,.0001),0.,1.);return pow(mix(layer(p,lo),layer(p,min(lo+1.,6.)),f),vec3(1./2.2));}" +
+                "vec3 sampleRaw(vec2 sp,float sigma){vec2 q=toSourceScreen(clamp(sp,0.,1.));vec2 extent=sourceScreen/max(sourceScreen.x,sourceScreen.y);q=(1.-extent)*.5+q*extent;q=(1.-contentScale)*.5+q*contentScale;q.y=1.-q.y;float variance=sigma*sigma;float l=clamp(.5*log2(1.+3.*variance/2.854),0.,6.);float lo=floor(l);float a=2.854*(pow(4.,lo)-1.)/3.;float b=2.854*(pow(4.,min(lo+1.,6.))-1.)/3.;float f=clamp((variance-a)/max(b-a,.0001),0.,1.);return pow(mix(layer(q,lo),layer(q,min(lo+1.,6.)),f),vec3(1./2.2));}" +
+                "vec3 at(vec2 p,float sigma){" +
+                "vec2 dstSize=mod(turn,2.)<.5?screen:screen.yx;" +
+                "vec2 srcSize=mod(sourceTurn,2.)<.5?sourceScreen:sourceScreen.yx;" +
+                "float dstAspect=dstSize.x/max(dstSize.y,1.);" +
+                "float srcAspect=srcSize.x/max(srcSize.y,1.);" +
+                "if(dstAspect>srcAspect*1.005){" +
+                "float w=srcAspect/dstAspect;" +
+                "vec2 sp=vec2((p.x-.5)/w+.5,p.y);" +
+                "float edge=min(sp.x,1.-sp.x);" +
+                "float inside=smoothstep(-.02,.015,edge);" +
+                "vec3 crisp=sampleRaw(sp,sigma);" +
+                "vec2 cover=vec2(p.x,(p.y-.5)*w+.5);" +
+                "vec3 wing=sampleRaw(cover,max(sigma,max(18.*blurStrength,12.)))*.78;" +
+                "return mix(wing,crisp,inside);}" +
+                "if(srcAspect>dstAspect*1.005){" +
+                "float s=dstAspect/srcAspect;" +
+                "vec2 sp=vec2((p.x-.5)*s+.5,p.y);" +
+                "return sampleRaw(sp,sigma);}" +
+                "return sampleRaw(p,sigma);}" +
                 "vec4 composite(vec3 color,float alpha,vec2 u){if(screenFadeActive>.5)return vec4(mix(at(u,0.),color,alpha)*(1.-screenDarkness),1.);return vec4(color*alpha,alpha);}" +
                 "void main(){" +
                 "if(screenDarkness>.999){gl_FragColor=vec4(0.,0.,0.,1.);return;}" +

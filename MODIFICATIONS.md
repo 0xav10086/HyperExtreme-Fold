@@ -707,7 +707,19 @@ SurfaceFlinger 与 `MiuiKeyguardPictorialWallpaper` 实机排查定位到根因�
   - `ui/GlassProjectionDetail.kt`：新增双屏同亮、交接黑屏渐变、实验性热切换开关与一键推荐配置按钮，悬停滑块支持 `0`。
   - `gradle/libs.versions.toml`、`app/build.gradle.kts`、`app/src/test/.../GlassProjectionMathTest.kt`：新增 JUnit 4 单元测试并升版至 **`1.2.0.1`（versionCode `21`）**。
 
-未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、既有上游 `OpenSourceLicenses` 与 `MIT_License.md` 原条目、`META-INF/xposed/java_init.list`。
+### 阶段 37：`1.2.0.2` 修复玻璃投影双屏交接二次黑屏与副屏比例/尺寸滞后（2026-12-30）
+
+- **修复开合屏幕“先黑 → 回亮 → 再黑”及 `175°` 展平解锁误切**：
+  - `hook/GlassProjectionMath.kt`：将 `DUAL_FLAT_ENTER_DEGREES` 从 `177.0f` 调整为 `173.5f`，避免 MIX Fold 3 解锁/展平瞬间的 `175.0°` 传感器值误触发 `-1 → 5`；重构 `GlassDualHandoffFade` 增加 `HOLD_FOR_SWAP`（`dark = 1f`、超时兜底 `900ms`）锁存等待换屏态，在 `5 → 0 → -1` 等待物理 `swapped` 到达期间绝不提前回亮或二次变黑；严格区分真正换物理主屏的转换（`5 → 0/-1(<90°)`、`6 → -1/3/5(>=90°)`、`0/-1 → 5`），应用内展平 `5 → -1` 不换主屏不触发全屏黑幕。
+  - `hook/GlassProjectionHost.kt`：主屏渐暗期间取消 `darkness > 0.001f -> opacity = 0f` 硬清零，改由统一 `FOLD_FRAG` 的 `screenDarkness` 与 `screenFadeActive = 1f` 平滑压暗叠加，`isBlackout()` 锁定态直接全屏清纯黑（不依赖 `hasTexture`），揭幕前若纹理几何尚未对齐则绘制纯黑半透明兜底遮罩。
+- **修复应用内展开/合拢时副屏显示压扁与 `Display 1` 尺寸滞后**：
+  - `hook/GlassBlurPyramid.kt`：废弃含 Y 轴压缩 Bug 的 `SECONDARY_FRAG`，在 `FOLD_FRAG` 统一新增 `sourceTurn` / `sourceScreen`；宽源 → 窄屏（如内屏 `1916×2160` → 外屏 `1080×2520`）保持满高不压扁并水平居中裁剪，窄源 → 宽屏（如外屏 → 内屏）等高居中不镜像 + 软模糊侧翼。
+  - `hook/GlassProjectionHost.kt`：优先结合 `display.mode` 与 `display.rotation` 获取副屏物理尺寸；新增 `resolveSecondaryDisplaySize()` 双屏互补防呆校验，在 `state 5`/`state 6` 切屏瞬间拦截滞后回报的主屏尺寸并回退缓存真实尺寸，在 `surfaceCreated` / `surfaceChanged` / `refreshDisplayGeometry` 持续校正；为四槽快照补充 `srcW/srcH/srcTurn` 元数据持久化并对齐 `foldslot/<slot>` 兜底位图坐标系；副屏渲染统一复用 `FOLD_FRAG`（轻度玻璃景深 `<= 24°`、`crop = 0f`），并重置主屏 `drawGate` 防共享 uniform 相互污染。
+- **版本与单测**：
+  - `app/build.gradle.kts`、`hook/HookEntry.kt`：升版至 **`1.2.0.2`（versionCode `22`）**。
+  - `app/src/test/.../GlassProjectionMathTest.kt`：新增延迟 `332ms` `swapped` 锁黑不回亮、`5 → -1` 展平不触发黑幕、`175.0°` 解锁不误进 `state 5`、`mapCrossAspectUv` 满高无压缩与 `resolveSecondaryDisplaySize` 滞后修正单测。
+
+未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、既有上游 `OpenSourceLicenses` 与 `MIT_License.md` 原条目、`META-INF/xposed/java_init.list`、以及阶段 36 已验证通过的外屏 Alive AOD 修复文件。
 
 
 

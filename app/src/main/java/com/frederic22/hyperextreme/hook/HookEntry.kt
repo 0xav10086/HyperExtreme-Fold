@@ -2145,7 +2145,7 @@ class HookEntry : XposedModule() {
          * 起因：排查时连续几轮都只能看到旧的「已挂」日志，无法区分"没装新包"和"新逻辑没跑到"。
          * **每次改动都更新它。**
          */
-        const val BUILD_TAG = "2026-12-29 / 1.2.0.1 (21)（fork：HyperExtreme Fold；修复外屏 Alive AOD 渲染与时钟跳动 + 玻璃投影双屏同亮与交接渐变）"
+        const val BUILD_TAG = "2026-12-30 / 1.2.0.2 (22)（fork：HyperExtreme Fold；修复双屏交接二次黑屏、175°展平误切与副屏比例压扁/尺寸滞后）"
         /** 第二个作用域（2026-09-28 起）：只为了锁屏那个「自定义锁屏」按钮的层级。 */
         const val SYSTEM_UI_PACKAGE = "com.android.systemui"
 

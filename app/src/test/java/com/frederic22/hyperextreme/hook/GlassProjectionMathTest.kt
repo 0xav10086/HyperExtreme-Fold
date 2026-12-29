@@ -25,9 +25,11 @@ class GlassProjectionMathTest {
         assertEquals(6, model.update(177.2f, allowed = true, primaryInner = false, inApp = false))
         assertEquals(-1, model.update(177.5f, allowed = true, primaryInner = false, inApp = false))
 
-        // Closing from flat -> stays -1 above 177.0°, enters state 5 at <= 177.0°
-        assertEquals(-1, model.update(177.1f, allowed = true, primaryInner = true, inApp = false))
-        assertEquals(5, model.update(176.5f, allowed = true, primaryInner = true, inApp = false))
+        // Closing from flat -> stays -1 above 173.5°, enters state 5 at <= 173.5°
+        assertEquals(-1, model.update(175.0f, allowed = true, primaryInner = true, inApp = false))
+        assertEquals(-1, model.update(173.6f, allowed = true, primaryInner = true, inApp = false))
+        assertEquals(5, model.update(173.5f, allowed = true, primaryInner = true, inApp = false))
+        assertEquals(5, model.update(173.0f, allowed = true, primaryInner = true, inApp = false))
         // Mid-fold stays in state 5
         assertEquals(5, model.update(60.0f, allowed = true, primaryInner = true, inApp = false))
         assertEquals(5, model.update(1.0f, allowed = true, primaryInner = true, inApp = false))
@@ -140,6 +142,190 @@ class GlassProjectionMathTest {
             0.001f,
         )
         assertFalse(fade.active())
+    }
+
+    @Test
+    fun flatUnlockAt175DoesNotEnterDualState5() {
+        val model = GlassEarlyDisplayModel()
+        model.configure(open = 5, close = 2, dualScreen = true)
+
+        assertEquals(-1, model.update(180.0f, allowed = true, primaryInner = true, inApp = false))
+        assertEquals(-1, model.update(175.0f, allowed = true, primaryInner = true, inApp = false))
+        assertEquals(-1, model.update(175.0f, allowed = true, primaryInner = true, inApp = true))
+        assertEquals(5, model.update(173.5f, allowed = true, primaryInner = true, inApp = true))
+    }
+
+    @Test
+    fun dualHandoffFadeHoldsBlackAcrossDelayedSwapWithoutDoubleBlink() {
+        val fade = GlassDualHandoffFade()
+        // Steady state 5 inner in-app at 10° (above 7.5° handoff close start)
+        assertEquals(
+            0f,
+            fade.update(0L, 10.0f, true, 5, "1916x2160:0", false, true, inApp = true, closeAngle = 2),
+            0.001f,
+        )
+        // T+0ms: closeAngle reached -> 5 -> 0
+        fade.update(0L, 2.0f, true, 0, "1916x2160:0", false, true, inApp = true, closeAngle = 2)
+        assertTrue(fade.active())
+        // Ramps up over 90ms and locks into HOLD_FOR_SWAP (dark = 1f)
+        val mid = fade.update(45L, 1.5f, true, 0, "1916x2160:0", false, true, inApp = true, closeAngle = 2)
+        assertEquals(0.5f, mid, 0.001f)
+        assertEquals(
+            1f,
+            fade.update(100L, 1.0f, true, 0, "1916x2160:0", false, true, inApp = true, closeAngle = 2),
+            0.001f,
+        )
+        assertTrue(fade.isBlackout())
+        // T+240ms: 0 -> -1 before physical swap arrives -> MUST remain locked solid black
+        assertEquals(
+            1f,
+            fade.update(240L, 0.0f, true, -1, "1916x2160:0", false, true, inApp = true, closeAngle = 2),
+            0.001f,
+        )
+        assertTrue(fade.isBlackout())
+        assertEquals(
+            1f,
+            fade.update(300L, 0.0f, true, -1, "1916x2160:0", false, true, inApp = true, closeAngle = 2),
+            0.001f,
+        )
+        // T+332ms: physical swap finally arrives -> enters WAIT (still solid black, single blackout)
+        assertEquals(
+            1f,
+            fade.update(332L, 0.0f, false, -1, "1080x2520:0", true, true, inApp = true, closeAngle = 2),
+            0.001f,
+        )
+        assertTrue(fade.isBlackout())
+        // Frame arrives at 420ms, stable after 60ms at 490ms -> single REVEAL
+        assertEquals(
+            1f,
+            fade.update(420L, 0.0f, false, -1, "1080x2520:0", true, true, inApp = true, closeAngle = 2),
+            0.001f,
+        )
+        assertEquals(
+            1f,
+            fade.update(490L, 0.0f, false, -1, "1080x2520:0", true, true, inApp = true, closeAngle = 2),
+            0.001f,
+        )
+        assertTrue(fade.isRevealing())
+        val revMid = fade.update(580L, 0.0f, false, -1, "1080x2520:0", true, true, inApp = true, closeAngle = 2)
+        assertTrue("expected single smooth reveal: $revMid", revMid in 0.01f..0.99f)
+        assertEquals(
+            0f,
+            fade.update(700L, 0.0f, false, -1, "1080x2520:0", true, true, inApp = true, closeAngle = 2),
+            0.001f,
+        )
+        assertFalse(fade.active())
+
+        // Safety timeout: if physical swap never arrives, HOLD_FOR_SWAP releases after 900ms
+        val timeoutFade = GlassDualHandoffFade()
+        timeoutFade.update(0L, 2.0f, true, 5, "1916x2160:0", false, true, inApp = true, closeAngle = 2)
+        timeoutFade.update(10L, 1.5f, true, 0, "1916x2160:0", false, true, inApp = true, closeAngle = 2)
+        assertEquals(1f, timeoutFade.update(120L, 0.0f, true, -1, "1916x2160:0", false, true, inApp = true, closeAngle = 2), 0.001f)
+        assertEquals(1f, timeoutFade.update(800L, 0.0f, true, -1, "1916x2160:0", false, true, inApp = true, closeAngle = 2), 0.001f)
+        assertTrue(timeoutFade.isBlackout())
+        timeoutFade.update(920L, 0.0f, true, -1, "1916x2160:0", false, true, inApp = true, closeAngle = 2)
+        assertTrue("timeout should enter reveal", timeoutFade.isRevealing())
+        assertEquals(0f, timeoutFade.update(1150L, 0.0f, true, -1, "1916x2160:0", false, true, inApp = true, closeAngle = 2), 0.001f)
+        assertFalse(timeoutFade.active())
+    }
+
+    @Test
+    fun dualHandoffFadeInAppUnfold5ToMinus1DoesNotBlackout() {
+        val fade = GlassDualHandoffFade()
+        assertEquals(
+            0f,
+            fade.update(0L, 120.0f, true, 5, "1916x2160:0", false, true, inApp = true, closeAngle = 2),
+            0.001f,
+        )
+        assertEquals(
+            0f,
+            fade.update(100L, 177.6f, true, 5, "1916x2160:0", false, true, inApp = true, closeAngle = 2),
+            0.001f,
+        )
+        assertEquals(
+            0f,
+            fade.update(130L, 177.6f, true, -1, "1916x2160:0", false, true, inApp = true, closeAngle = 2),
+            0.001f,
+        )
+        assertFalse(fade.active())
+        assertFalse(fade.isBlackout())
+        assertEquals(
+            0f,
+            fade.update(200L, 180.0f, true, -1, "1916x2160:0", false, true, inApp = true, closeAngle = 2),
+            0.001f,
+        )
+        assertFalse(fade.active())
+    }
+
+    @Test
+    fun crossAspectUvKeepsFullHeightAndCentersNarrowToWide() {
+        // Wide source (inner 1916×2160) -> narrow dest (outer 1080×2520): full height, centered horizontal crop
+        for (py in floatArrayOf(0.0f, 0.25f, 0.5f, 0.75f, 1.0f)) {
+            val mid = GlassProjectionMath.mapCrossAspectUv(0.5f, py, 1916f, 2160f, 0, 1080f, 2520f, 0)
+            assertEquals(0.5f, mid.sx, 0.001f)
+            assertEquals("sy must match py without Y compression", py, mid.sy, 0.001f)
+            assertEquals(1f, mid.inside, 0.001f)
+        }
+        val leftEdge = GlassProjectionMath.mapCrossAspectUv(0.0f, 0.5f, 1916f, 2160f, 0, 1080f, 2520f, 0)
+        val rightEdge = GlassProjectionMath.mapCrossAspectUv(1.0f, 0.5f, 1916f, 2160f, 0, 1080f, 2520f, 0)
+        assertTrue("left edge should crop inward: ${leftEdge.sx}", leftEdge.sx in 0.2f..0.3f)
+        assertTrue("right edge should crop inward: ${rightEdge.sx}", rightEdge.sx in 0.7f..0.8f)
+        assertEquals(1f, leftEdge.sx + rightEdge.sx, 0.001f)
+
+        // Narrow source (outer 1080×2520) -> wide dest (inner 1916×2160): equal-height centered + blurred wings
+        val narrowMid = GlassProjectionMath.mapCrossAspectUv(0.5f, 0.2f, 1080f, 2520f, 0, 1916f, 2160f, 0)
+        assertEquals(0.5f, narrowMid.sx, 0.001f)
+        assertEquals(0.2f, narrowMid.sy, 0.001f)
+        assertEquals(1f, narrowMid.inside, 0.001f)
+        val wing = GlassProjectionMath.mapCrossAspectUv(0.05f, 0.5f, 1080f, 2520f, 0, 1916f, 2160f, 0)
+        assertEquals(0f, wing.inside, 0.001f)
+    }
+
+    @Test
+    fun secondaryDisplaySizeRejectsStalePrimaryDimensions() {
+        val staleOuter = GlassProjectionMath.resolveSecondaryDisplaySize(
+            rawW = 1916, rawH = 2160, rawRotation = 0,
+            activeDeviceState = GlassProjectionMath.STATE_DUAL_INNER_PRIMARY,
+            primaryInner = true,
+            knownOuterW = 1080, knownOuterH = 2520, knownInnerW = 1916, knownInnerH = 2160,
+        )
+        assertTrue(staleOuter.corrected)
+        assertFalse(staleOuter.inner)
+        assertEquals(1080, staleOuter.width)
+        assertEquals(2520, staleOuter.height)
+
+        val validOuter = GlassProjectionMath.resolveSecondaryDisplaySize(
+            rawW = 1080, rawH = 2520, rawRotation = 0,
+            activeDeviceState = GlassProjectionMath.STATE_DUAL_INNER_PRIMARY,
+            primaryInner = true,
+            knownOuterW = 1080, knownOuterH = 2520, knownInnerW = 1916, knownInnerH = 2160,
+        )
+        assertFalse(validOuter.corrected)
+        assertFalse(validOuter.inner)
+        assertEquals(1080, validOuter.width)
+        assertEquals(2520, validOuter.height)
+
+        val staleInner = GlassProjectionMath.resolveSecondaryDisplaySize(
+            rawW = 1080, rawH = 2520, rawRotation = 0,
+            activeDeviceState = GlassProjectionMath.STATE_DUAL_OUTER_PRIMARY,
+            primaryInner = false,
+            knownOuterW = 1080, knownOuterH = 2520, knownInnerW = 1916, knownInnerH = 2160,
+        )
+        assertTrue(staleInner.corrected)
+        assertTrue(staleInner.inner)
+        assertEquals(1916, staleInner.width)
+        assertEquals(2160, staleInner.height)
+
+        val validInner = GlassProjectionMath.resolveSecondaryDisplaySize(
+            rawW = 1916, rawH = 2160, rawRotation = 0,
+            activeDeviceState = GlassProjectionMath.STATE_DUAL_OUTER_PRIMARY,
+            primaryInner = false,
+            knownOuterW = 1080, knownOuterH = 2520, knownInnerW = 1916, knownInnerH = 2160,
+        )
+        assertFalse(validInner.corrected)
+        assertTrue(validInner.inner)
+        assertEquals(1916, validInner.width)
+        assertEquals(2160, validInner.height)
     }
 
     @Test
