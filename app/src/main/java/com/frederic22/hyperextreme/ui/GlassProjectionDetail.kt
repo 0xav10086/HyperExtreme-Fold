@@ -48,6 +48,9 @@ internal fun GlassProjectionDetail() {
     var customSwitch by remember { mutableStateOf(prefs.glassCustomSwitch) }
     var openAngle by remember { mutableIntStateOf(prefs.glassOpenAngle) }
     var closeAngle by remember { mutableIntStateOf(prefs.glassCloseAngle) }
+    var dualScreen by remember { mutableStateOf(prefs.glassDualScreen) }
+    var hotSwap by remember { mutableStateOf(prefs.glassHotSwap) }
+    var handoffFade by remember { mutableStateOf(prefs.glassHandoffFade) }
 
     fun pushCurrent() {
         GlassFlag.push(
@@ -61,6 +64,9 @@ internal fun GlassProjectionDetail() {
                 customSwitch = customSwitch,
                 openAngle = openAngle,
                 closeAngle = closeAngle,
+                dualScreen = dualScreen,
+                hotSwap = hotSwap,
+                handoffFade = handoffFade,
             ),
         )
     }
@@ -155,12 +161,12 @@ internal fun GlassProjectionDetail() {
                 )
                 ParallaxSliderRow(
                     title = "悬停恢复时间",
-                    summary = "铰链停留在 10° 范围内超过该时长后自动平滑恢复原画面（默认 3 秒）",
-                    text = "${holdSeconds} s",
+                    summary = "铰链停留在 10° 范围内超过该时长后自动恢复原画面；设为 0 表示关闭淡出（半折始终保持磨砂，默认 3 秒）",
+                    text = if (holdSeconds == 0) "关闭" else "${holdSeconds} s",
                     value = holdSeconds.toFloat(),
-                    range = 1f..10f,
-                    steps = 8,
-                    onValueChange = { holdSeconds = it.roundToInt().coerceIn(1, 10) },
+                    range = 0f..10f,
+                    steps = 9,
+                    onValueChange = { holdSeconds = it.roundToInt().coerceIn(0, 10) },
                     onFinished = {
                         prefs.setGlassHoldSec(holdSeconds)
                         pushCurrent()
@@ -171,8 +177,8 @@ internal fun GlassProjectionDetail() {
 
         Spacer(Modifier.height(12.dp))
 
-        // ── 3. 自定义切屏角度（默认关闭）──
-        SmallTitle(text = "切屏角度控制", insideMargin = PaddingValues(horizontal = 24.dp, vertical = 8.dp))
+        // ── 3. 双屏同亮与切屏控制 ──
+        SmallTitle(text = "双屏同亮与切屏控制", insideMargin = PaddingValues(horizontal = 24.dp, vertical = 8.dp))
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -181,8 +187,65 @@ internal fun GlassProjectionDetail() {
         ) {
             Column {
                 SwitchRow(
+                    title = "开合双屏同亮",
+                    summary = "利用设备状态 5/6 与 Display 1 副屏实时投影：桌面/锁屏走端点交接（0→6→3 / 3→5→0），应用内展开直切真主屏",
+                    checked = dualScreen,
+                    onCheckedChange = { on ->
+                        dualScreen = on
+                        prefs.setGlassDualScreen(on)
+                        pushCurrent()
+                    },
+                )
+                SwitchRow(
+                    title = "主屏交接黑屏渐变（渐暗 / 渐亮）",
+                    summary = "端点最后 7° 平滑渐暗（猛开/猛合 90ms 兜底），切换稳定后平滑渐亮揭开（默认开启）",
+                    checked = handoffFade,
+                    onCheckedChange = { on ->
+                        handoffFade = on
+                        prefs.setGlassHandoffFade(on)
+                        pushCurrent()
+                    },
+                )
+                SwitchRow(
+                    title = "实验性免断电热切换",
+                    summary = "需在 Vector/LSPosed 中勾选「系统框架 (android)」并整机重启生效；抑制原生 CoverLeash 与切换黑边",
+                    checked = hotSwap,
+                    onCheckedChange = { on ->
+                        hotSwap = on
+                        prefs.setGlassHotSwap(on)
+                        pushCurrent()
+                    },
+                )
+                if (dualScreen) {
+                    Button(
+                        onClick = {
+                            globalMode = true
+                            customSwitch = true
+                            dualScreen = true
+                            hotSwap = true
+                            handoffFade = true
+                            openAngle = 5
+                            closeAngle = 2
+                            prefs.setGlassGlobal(true)
+                            prefs.setGlassCustomSwitch(true)
+                            prefs.setGlassDualScreen(true)
+                            prefs.setGlassHotSwap(true)
+                            prefs.setGlassHandoffFade(true)
+                            prefs.setGlassOpenAngle(5)
+                            prefs.setGlassCloseAngle(2)
+                            pushCurrent()
+                            AppToast.show(ctx, "已套用双屏推荐配置（展开 5° / 合拢 2°）")
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        Text("套用双屏推荐配置")
+                    }
+                }
+                SwitchRow(
                     title = "自定义展开 / 合拢切屏角度",
-                    summary = "默认关闭（遵循 HyperOS 原生 30° 展开 / 10° 合拢）；开启后通过系统设备状态按角度平滑过渡切屏，合拢 ≤3° 或展平 ≥175° 自动交还系统",
+                    summary = "默认关闭（遵循 HyperOS 原生 30° 展开 / 10° 合拢）；开启后按角度平滑切屏（双屏模式下控制应用内快切阈值）",
                     checked = customSwitch,
                     onCheckedChange = { on ->
                         customSwitch = on
@@ -190,15 +253,15 @@ internal fun GlassProjectionDetail() {
                         pushCurrent()
                     },
                 )
-                if (customSwitch) {
+                if (customSwitch || dualScreen) {
                     ParallaxSliderRow(
                         title = "展开切内屏角度",
-                        summary = "外屏展开超过该角度时切入内屏（默认 60°）",
+                        summary = "展开超过该角度时切入内屏（5..175°，推荐双屏 5° / 默认 60°）",
                         text = "${openAngle}°",
                         value = openAngle.toFloat(),
-                        range = 10f..170f,
-                        steps = 31,
-                        onValueChange = { openAngle = ((it / 5f).roundToInt() * 5).coerceIn(10, 170) },
+                        range = 5f..175f,
+                        steps = 33,
+                        onValueChange = { openAngle = ((it / 5f).roundToInt() * 5).coerceIn(5, 175) },
                         onFinished = {
                             prefs.setGlassOpenAngle(openAngle)
                             pushCurrent()
@@ -206,12 +269,12 @@ internal fun GlassProjectionDetail() {
                     )
                     ParallaxSliderRow(
                         title = "合拢切外屏角度",
-                        summary = "内屏合拢低于该角度时切回外屏（默认 120°）",
+                        summary = "合拢低于该角度时切回外屏（2..170°，推荐双屏 2° / 默认 120°）",
                         text = "${closeAngle}°",
                         value = closeAngle.toFloat(),
-                        range = 10f..170f,
-                        steps = 31,
-                        onValueChange = { closeAngle = ((it / 5f).roundToInt() * 5).coerceIn(10, 170) },
+                        range = 2f..170f,
+                        steps = 167,
+                        onValueChange = { closeAngle = it.roundToInt().coerceIn(2, 170) },
                         onFinished = {
                             prefs.setGlassCloseAngle(closeAngle)
                             pushCurrent()
@@ -235,6 +298,9 @@ internal fun GlassProjectionDetail() {
                 customSwitch = false
                 openAngle = GlassFlag.DEFAULT_OPEN_ANGLE
                 closeAngle = GlassFlag.DEFAULT_CLOSE_ANGLE
+                dualScreen = false
+                hotSwap = false
+                handoffFade = true
                 pushCurrent()
                 AppToast.show(ctx, "已恢复玻璃投影默认参数")
             },

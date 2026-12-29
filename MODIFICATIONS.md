@@ -690,7 +690,24 @@ SurfaceFlinger 与 `MiuiKeyguardPictorialWallpaper` 实机排查定位到根因�
   - `.gitignore`、`LICENSE`、`MIT_License.md`、`AGENTS.md`、`README_EN.md`、`images/cover.png`、`images/intro.png`（保留 `app/src/main/res/drawable-nodpi/cover.png` 与 `intro.png`）。
 - **版本升级**：`app/build.gradle.kts` 保持 `applicationId = "io.github.bemlyav86happy.hyperextreme.fold"`，升级为 **`1.2.0.0`（versionCode `20`）**。
 
-未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、既有上游 `OpenSourceLicenses` 与 `MIT_License.md` 原条目、`META-INF/xposed/*`。
+### 阶段 36：`1.2.0.1` 外屏 Alive AOD 修复与玻璃投影双屏同亮/交接渐变（2026-12-29）
+
+- **P0 — 修复折叠外屏 Alive 壁纸息屏（AOD）渲染错乱与时间跳动**：
+  - `hook/AliveAodClockGate.kt`、`hook/AliveSleepGuard.kt`：在 `onSleepStarted()`、`finish()` 及调用处补齐 `Build.VERSION.SDK_INT < 37` 早退，彻底消除 HyperOS 3 上压黑时钟却等 120ms 超时恢复造成的跳动闪烁。
+  - `data/AliveFlag.kt`、`data/MaskPrefs.kt`：HyperOS 3（`SDK_INT < 37`）下 `aliveDeskAodOn` 与 `debug.hyperextreme.alive_desk_aod` 强制按 `false` / `"0"` 处理。
+  - `hook/AliveOverlay.kt`、`hook/AliveRenderer.kt`：统一 `readDepth()` 屏幕尺寸口径为 `AliveRenderer.currentScreenSize() ?: HookRuntime.wallpaperScreenSize()`；修复 `subjectAlphaFor()` 遗漏 `mode == 2`；在 HyperOS 3 非全屏 AOD（`full_screen_aod_on == 0`）或 `PROP_DEPTH != "1"` 时强制 `subjectAlpha = 0f`、隐藏 `SubjectTexture` 并提交透明清空帧，禁止 `onSubjectFrame()` 翻回 `VISIBLE`；退 AOD 回到锁屏时按 `PROP_DEPTH` 恢复或卸载。
+  - `hook/AliveAodHost.kt`：`isAlive()` 联合校验 `AliveRenderer.isRunning()` 并将缓存缩至 `100ms`，切离 Alive 槽位瞬间恢复系统 AOD 背景。
+  - `hook/FoldEffectRouter.kt`：`reuseGlobal` 与 `startAlive()` 严格按当前可见槽位写 `PROP_DEPTH`（不再与 `sibling` 取 `||`），并同步调用 `AliveOverlay.onDisabled()` / `SpatialForegroundHider.refresh()`。
+- **P1 — 在 `1.2.0.0` 基线上重新实现玻璃投影「双屏同亮 + 主屏交接黑屏渐变 + 免断电热切换」**：
+  - `data/GlassFlag.kt`、`data/MaskPrefs.kt`：新增 `glass_dual_screen`、`glass_hot_swap`、`glass_handoff_fade`；参数范围扩展为 `holdSec: 0..10`、`openAngle: 5..175°`、`closeAngle: 2..170°`。
+  - `hook/GlassProjectionMath.kt`：完成 MIX Fold 3 `176.0°` 自然展平校准（`178.0°` 基准 / `FLAT_ENTER_MARGIN = 2.5f` / `FLAT_SENSOR_DEADBAND = 3.0f`）、双屏状态机（桌面端点交接 `0→6→3` / `3→5→0`，应用内 `5°` 直切 `5` / `2°` 回 `0`）、端点 7° S 曲线渐暗 `dualHandoffDarkness()` 与 `GlassDualHandoffFade`（90ms 猛开猛合兜底、紧凑等待 `80ms/60ms/280ms`、180ms 渐亮）及 `holdSec = 0` 关闭悬停淡出。
+  - `hook/GlassBlurPyramid.kt`：新增 `SECONDARY_FRAG`（居中不镜像映射 + `edgeBlur` 软模糊侧翼）、`COPY_2D_FRAG` 及快照纹理/位图/像素读写 API。
+  - `hook/GlassProjectionHost.kt`、`data/MaskProvider.kt`：固定 `1260×1260` 渲染缓冲；常驻绑定 `VirtualDisplay.surface`（严禁空闲置 `null` 后重绑）；`flatGuardBlocked` 防残留倾角中缝；挂载 `he-glass-secondary`（`setSkipScreenshot` + `setTrustedOverlay`，离开 `STATE_ON` 立即销毁）；实现四槽 GPU 快照与磁盘持久化（15s 冷却、连续 3 次 `> 150ms` 熔断）及 `foldslot/<slot>` 壁纸兜底通道。
+  - `META-INF/xposed/scope.list`、`hook/GlassHotSwap.kt`、`hook/HookEntry.kt`、`data/AppRestarter.kt`：新增 `android` 作用域并在 `onSystemServerStarting` 挂载热切换 Hook（`LogicalDisplayMapper` / `DisplayManagerServiceImpl`）与 SystemUI `DefaultTransitionImpl` CoverLeash 屏蔽；`AppRestarter` 重启 SystemUI 后自动联动 `am force-stop com.miui.miwallpaper` 防僵尸层。
+  - `ui/GlassProjectionDetail.kt`：新增双屏同亮、交接黑屏渐变、实验性热切换开关与一键推荐配置按钮，悬停滑块支持 `0`。
+  - `gradle/libs.versions.toml`、`app/build.gradle.kts`、`app/src/test/.../GlassProjectionMathTest.kt`：新增 JUnit 4 单元测试并升版至 **`1.2.0.1`（versionCode `21`）**。
+
+未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、既有上游 `OpenSourceLicenses` 与 `MIT_License.md` 原条目、`META-INF/xposed/java_init.list`。
 
 
 

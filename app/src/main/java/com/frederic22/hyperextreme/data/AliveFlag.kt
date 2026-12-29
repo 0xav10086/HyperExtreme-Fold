@@ -72,10 +72,11 @@ object AliveFlag {
      */
     const val PROP_DESK_AOD = "debug.hyperextreme.alive_desk_aod"
 
-    /** 异步写「非全屏 AOD 连续过渡」开关。 */
+    /** 异步写「非全屏 AOD 连续过渡」开关（HyperOS 3 / SDK < 37 强制写 0）。 */
     internal fun pushDeskAod(on: Boolean) {
+        val effective = on && android.os.Build.VERSION.SDK_INT >= 37
         Thread {
-            runCatching { RootShell.run("setprop $PROP_DESK_AOD ${if (on) 1 else 0}") }
+            runCatching { RootShell.run("setprop $PROP_DESK_AOD ${if (effective) 1 else 0}") }
         }.start()
     }
 

@@ -206,6 +206,19 @@ class MaskProvider : ContentProvider() {
             if (!file.isFile) throw FileNotFoundException("文件不存在: $uri")
             return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         }
+        // 玻璃投影副屏快照兜底：`foldslot/<slot>` 直接读取折叠四壁纸对应槽位的独立渲染图
+        // （绕过 /data/system/theme_magic 的 SELinux MCS 限制）。
+        if (uri.pathSegments.firstOrNull() == FOLDSLOT_SEGMENT) {
+            val slot = uri.pathSegments.getOrNull(1)
+                ?: throw FileNotFoundException("缺少折叠槽位名: $uri")
+            val foldSlot = FoldSlot.fromKey(slot)
+                ?: throw FileNotFoundException("未知的折叠槽位: $slot")
+            val slotFile = FoldControl.renderedFile(appContext, foldSlot)
+            if (!slotFile.isFile || slotFile.length() <= 0L) {
+                throw FileNotFoundException("槽位 $slot 没有渲染壁纸")
+            }
+            return ParcelFileDescriptor.open(slotFile, ParcelFileDescriptor.MODE_READ_ONLY)
+        }
         // 「视差壁纸效果」的背景图 —— SystemUI 侧（hook/ParallaxBg）显示时从这儿读流。
         // 折叠槽位模式：`parallax/<slot>` 优先返回该槽位自己的渲染图；
         // 槽位没有静态图时，回落到 功能 → 视差壁纸 配置的全局背景。
@@ -895,6 +908,9 @@ class MaskProvider : ContentProvider() {
 
         /** 「Alive 壁纸」：`alive/<卡id>/photo`（2026-11-07）。 */
         const val ALIVE_SEGMENT = "alive"
+
+        /** 「玻璃投影」副屏快照兜底：`foldslot/<slot>`。 */
+        const val FOLDSLOT_SEGMENT = "foldslot"
 
         /** 「折叠动态壁纸」：`dynamic/<素材id>/meta|frame/<n>|preview`（2026-12-13）。 */
         const val DYNAMIC_SEGMENT = "dynamic"

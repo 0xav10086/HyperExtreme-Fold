@@ -1,5 +1,6 @@
 package com.frederic22.hyperextreme.hook
 
+import android.os.Build
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 
@@ -44,7 +45,9 @@ internal object AliveSleepGuard {
         obsCls.declaredMethods.firstOrNull { it.name == "onStartedGoingToSleep" }?.let { m ->
             module.hook(m).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
-                    runCatching { AliveAodClockGate.onSleepStarted(chain.getThisObject()) }
+                    if (Build.VERSION.SDK_INT >= 37) {
+                        runCatching { AliveAodClockGate.onSleepStarted(chain.getThisObject()) }
+                    }
                     runCatching { AliveRenderer.onGoingToSleep() }
                     return chain.proceed()
                 }
@@ -54,7 +57,9 @@ internal object AliveSleepGuard {
         obsCls.declaredMethods.firstOrNull { it.name == "onStartedWakingUp" }?.let { m ->
             module.hook(m).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
-                    runCatching { AliveAodClockGate.finish() }
+                    if (Build.VERSION.SDK_INT >= 37) {
+                        runCatching { AliveAodClockGate.finish() }
+                    }
                     runCatching { AliveRenderer.onWakingUp() }
                     return chain.proceed()
                 }

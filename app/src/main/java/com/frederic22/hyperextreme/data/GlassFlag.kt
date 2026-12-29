@@ -22,7 +22,7 @@ object GlassFlag {
     /** 拉伸与裁切强度百分比：0..125，默认 100。 */
     const val PROP_STRETCH = "debug.hyperextreme.glass_stretch"
 
-    /** 悬停恢复时间（秒）：1..10，默认 3。 */
+    /** 悬停恢复时间（秒）：0..10，默认 3（0 = 关闭悬停淡出，半折始终保持磨砂）。 */
     const val PROP_HOLD_SEC = "debug.hyperextreme.glass_hold_sec"
 
     /** 1 = 全局启用（含应用内）；0 = 仅桌面与亮屏锁屏（默认）。 */
@@ -31,11 +31,20 @@ object GlassFlag {
     /** 1 = 启用自定义展开/合拢切屏角度；0 = 保持系统默认（默认关闭）。 */
     const val PROP_CUSTOM_SWITCH = "debug.hyperextreme.glass_custom_switch"
 
-    /** 展开切内屏角度（度）：10..170，默认 60。 */
+    /** 展开切内屏角度（度）：5..175，默认 60。 */
     const val PROP_OPEN_ANGLE = "debug.hyperextreme.glass_open_angle"
 
-    /** 合拢切外屏角度（度）：10..170，默认 120。 */
+    /** 合拢切外屏角度（度）：2..170，默认 120。 */
     const val PROP_CLOSE_ANGLE = "debug.hyperextreme.glass_close_angle"
+
+    /** 1 = 启用开合双屏同亮（设备状态 5/6 + Display 1 副屏投影）；0 = 单屏模式。 */
+    const val PROP_DUAL_SCREEN = "debug.hyperextreme.glass_dual_screen"
+
+    /** 1 = 启用实验性免断电热切换（依赖 system_server 作用域）；0 = 关闭。 */
+    const val PROP_HOT_SWAP = "debug.hyperextreme.glass_hot_swap"
+
+    /** 1 = 启用主屏交接黑屏渐变（渐暗 → 无感切换 → 渐亮）；0 = 关闭（默认开）。 */
+    const val PROP_HANDOFF_FADE = "debug.hyperextreme.glass_handoff_fade"
 
     const val DEFAULT_BLUR = 100
     const val DEFAULT_START_ANGLE = 1
@@ -54,6 +63,9 @@ object GlassFlag {
         val customSwitch: Boolean = false,
         val openAngle: Int = DEFAULT_OPEN_ANGLE,
         val closeAngle: Int = DEFAULT_CLOSE_ANGLE,
+        val dualScreen: Boolean = false,
+        val hotSwap: Boolean = false,
+        val handoffFade: Boolean = true,
     )
 
     fun fromPrefs(prefs: MaskPrefs): Config = Config(
@@ -66,6 +78,9 @@ object GlassFlag {
         customSwitch = prefs.glassCustomSwitch,
         openAngle = prefs.glassOpenAngle,
         closeAngle = prefs.glassCloseAngle,
+        dualScreen = prefs.glassDualScreen,
+        hotSwap = prefs.glassHotSwap,
+        handoffFade = prefs.glassHandoffFade,
     )
 
     /** 一次性推送全部玻璃投影属性（单次 root shell 调用，避免并发乱序）。 */
@@ -74,11 +89,14 @@ object GlassFlag {
             append("setprop ").append(PROP_BLUR).append(' ').append(config.blurPercent.coerceIn(0, 200)).append("; ")
             append("setprop ").append(PROP_START_ANGLE).append(' ').append(config.startAngle.coerceIn(1, 30)).append("; ")
             append("setprop ").append(PROP_STRETCH).append(' ').append(config.stretchPercent.coerceIn(0, 125)).append("; ")
-            append("setprop ").append(PROP_HOLD_SEC).append(' ').append(config.holdSeconds.coerceIn(1, 10)).append("; ")
+            append("setprop ").append(PROP_HOLD_SEC).append(' ').append(config.holdSeconds.coerceIn(0, 10)).append("; ")
             append("setprop ").append(PROP_GLOBAL).append(' ').append(if (config.globalMode) 1 else 0).append("; ")
-            append("setprop ").append(PROP_OPEN_ANGLE).append(' ').append(config.openAngle.coerceIn(10, 170)).append("; ")
-            append("setprop ").append(PROP_CLOSE_ANGLE).append(' ').append(config.closeAngle.coerceIn(10, 170)).append("; ")
+            append("setprop ").append(PROP_OPEN_ANGLE).append(' ').append(config.openAngle.coerceIn(5, 175)).append("; ")
+            append("setprop ").append(PROP_CLOSE_ANGLE).append(' ').append(config.closeAngle.coerceIn(2, 170)).append("; ")
             append("setprop ").append(PROP_CUSTOM_SWITCH).append(' ').append(if (config.customSwitch) 1 else 0).append("; ")
+            append("setprop ").append(PROP_DUAL_SCREEN).append(' ').append(if (config.dualScreen) 1 else 0).append("; ")
+            append("setprop ").append(PROP_HOT_SWAP).append(' ').append(if (config.hotSwap) 1 else 0).append("; ")
+            append("setprop ").append(PROP_HANDOFF_FADE).append(' ').append(if (config.handoffFade) 1 else 0).append("; ")
             append("setprop ").append(PROP_ACTIVE).append(' ').append(if (config.active) 1 else 0)
         }
         Thread {

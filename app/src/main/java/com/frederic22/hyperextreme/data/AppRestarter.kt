@@ -99,6 +99,11 @@ object AppRestarter {
             WallpaperProc.noteKill()
             if (!WallpaperProc.awaitReady()) return Result(false, context.getString(R.string.wallpaper_restart))
         }
+        // 严格遵守重启顺序红线：kill SystemUI 后立即 force-stop miwallpaper，防止残留 !handle 僵尸层。
+        if (name == SystemUiPackageName && result.ok) {
+            RootShell.run("am force-stop $MiuiWallpaperPackageName")
+            WallpaperProc.noteKill()
+        }
         // SystemUI 恢复后再发系统 Toast。其它非驻留应用由系统按需拉起。
         val attempts = if (name == SystemUiPackageName) 16 else 3
         repeat(attempts) {
@@ -129,6 +134,10 @@ object AppRestarter {
         // 「重启壁纸」也是**壁纸进程重启**的一种（用户在顶栏刷新里手动杀）⇒ 登记一下，
         // 让紧随其后的「应用」先等重载完成再注入（2026-11-15，见 [WallpaperProc]）。
         if (result.ok && target == MiuiWallpaperPackageName) WallpaperProc.noteKill()
+        if (result.ok && target == SystemUiPackageName) {
+            RootShell.run("am force-stop $MiuiWallpaperPackageName")
+            WallpaperProc.noteKill()
+        }
         return result
     }
 

@@ -47,8 +47,8 @@ android {
         applicationId = "io.github.bemlyav86happy.hyperextreme.fold"
         minSdk = 33
         targetSdk = 37
-        versionCode = 20
-        versionName = "1.2.0.0"
+        versionCode = 21
+        versionName = "1.2.0.1"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -145,4 +145,6 @@ dependencies {
     // **完整版**：mobile（minimal build）缺 ConvInteger 等算子，实测跑不动这个模型，
     // 2026-10-22 用户决定退回完整版（so 17.8MB），模型直接用 `.onnx`。
     implementation(libs.onnxruntime.android)
+
+    testImplementation(libs.junit)
 }

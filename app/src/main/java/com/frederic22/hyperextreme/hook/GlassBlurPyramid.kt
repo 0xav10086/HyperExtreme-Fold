@@ -8,8 +8,11 @@ package com.frederic22.hyperextreme.hook
 // (MIT License: Copyright (c) 2026 spideytznn and GlassProjection contributors;
 //  Copyright (c) 2026 6ZLeo and TabFold contributors).
 
+import android.graphics.Bitmap
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import android.opengl.GLUtils
+import java.nio.ByteBuffer
 import java.nio.FloatBuffer
 import kotlin.math.max
 
@@ -19,10 +22,13 @@ internal class GlassBlurPyramid(size: Int, private val vertices: FloatBuffer) {
     private val sizes = IntArray(LEVELS)
     private val framebuffer: Int
     private val copy: Int
+    private val copy2d: Int
     private val blur: Int
     private val copyPos: Int
+    private val copy2dPos: Int
     private val blurPos: Int
     private val copySource: Int
+    private val copy2dSource: Int
     private val copyScale: Int
     private val copyExtent: Int
     private val copyAxis: Int
@@ -39,10 +45,13 @@ internal class GlassBlurPyramid(size: Int, private val vertices: FloatBuffer) {
 
     init {
         copy = buildProgram(COPY_FRAG)
+        copy2d = buildProgram(COPY_2D_FRAG)
         blur = buildProgram(BLUR_FRAG)
         copyPos = GLES20.glGetAttribLocation(copy, "pos")
+        copy2dPos = GLES20.glGetAttribLocation(copy2d, "pos")
         blurPos = GLES20.glGetAttribLocation(blur, "pos")
         copySource = GLES20.glGetUniformLocation(copy, "source")
+        copy2dSource = GLES20.glGetUniformLocation(copy2d, "source")
         copyScale = GLES20.glGetUniformLocation(copy, "contentScale")
         copyExtent = GLES20.glGetUniformLocation(copy, "screenExtent")
         copyAxis = GLES20.glGetUniformLocation(copy, "horizontalAxis")
@@ -86,25 +95,78 @@ internal class GlassBlurPyramid(size: Int, private val vertices: FloatBuffer) {
         }
         GLES20.glViewport(0, 0, size, size)
         GLES20.glUseProgram(program)
-        val pos = if (program == copy) copyPos else blurPos
+        val pos = when (program) {
+            copy -> copyPos
+            copy2d -> copy2dPos
+            else -> blurPos
+        }
         vertices.position(0)
         GLES20.glEnableVertexAttribArray(pos)
         GLES20.glVertexAttribPointer(pos, 2, GLES20.GL_FLOAT, false, 0, vertices)
     }
 
-    fun update(externalTex: Int, matrix: FloatArray, screenWidth: Int, screenHeight: Int, turn: Int) {
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE7)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, externalTex)
-        target(levels[0], sizes[0], copy)
-        GLES20.glUniform1i(copySource, 7)
-        GLES20.glUniform1f(copyScale, CONTENT_SCALE)
-        val longest = max(screenWidth, screenHeight).toFloat().coerceAtLeast(1f)
-        GLES20.glUniform2f(copyExtent, screenWidth / longest, screenHeight / longest)
-        GLES20.glUniform1f(copyAxis, (turn % 2).toFloat())
-        GLES20.glUniform1f(copyTexel, 1f / sizes[0])
-        GLES20.glUniformMatrix4fv(copyMatrix, 1, false, matrix, 0)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    fun level0Size(): Int = sizes[0]
 
+    fun createSnapshotTexture(): Int {
+        val tex = IntArray(1)
+        GLES20.glGenTextures(1, tex, 0)
+        allocate(tex[0], sizes[0])
+        return tex[0]
+    }
+
+    fun copyLevel0To(dstTex: Int) {
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        target(dstTex, sizes[0], copy2d)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, levels[0])
+        GLES20.glUniform1i(copy2dSource, 0)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+    }
+
+    fun updateFromLevel0Tex(srcTex: Int) {
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        target(levels[0], sizes[0], copy2d)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, srcTex)
+        GLES20.glUniform1i(copy2dSource, 0)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        rebuildBlurLevels()
+    }
+
+    fun uploadLevel0Bitmap(bitmap: Bitmap) {
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, levels[0])
+        if (bitmap.width == sizes[0] && bitmap.height == sizes[0]) {
+            GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bitmap)
+        } else {
+            val scaled = Bitmap.createScaledBitmap(bitmap, sizes[0], sizes[0], true)
+            try {
+                GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, scaled)
+            } finally {
+                if (scaled !== bitmap) scaled.recycle()
+            }
+        }
+        rebuildBlurLevels()
+    }
+
+    fun readLevel0Pixels(outBuffer: ByteBuffer): Boolean {
+        val needed = sizes[0] * sizes[0] * 4
+        if (outBuffer.capacity() < needed) return false
+        outBuffer.clear()
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, framebuffer)
+        GLES20.glFramebufferTexture2D(
+            GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+            GLES20.GL_TEXTURE_2D, levels[0], 0,
+        )
+        GLES20.glViewport(0, 0, sizes[0], sizes[0])
+        GLES20.glReadPixels(
+            0, 0, sizes[0], sizes[0],
+            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, outBuffer,
+        )
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        outBuffer.position(0)
+        return GLES20.glGetError() == GLES20.GL_NO_ERROR
+    }
+
+    private fun rebuildBlurLevels() {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         for (i in 1 until LEVELS) {
             target(scratch[i], sizes[i], blur)
@@ -120,6 +182,21 @@ internal class GlassBlurPyramid(size: Int, private val vertices: FloatBuffer) {
         }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         verified = true
+    }
+
+    fun update(externalTex: Int, matrix: FloatArray, screenWidth: Int, screenHeight: Int, turn: Int) {
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE7)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, externalTex)
+        target(levels[0], sizes[0], copy)
+        GLES20.glUniform1i(copySource, 7)
+        GLES20.glUniform1f(copyScale, CONTENT_SCALE)
+        val longest = max(screenWidth, screenHeight).toFloat().coerceAtLeast(1f)
+        GLES20.glUniform2f(copyExtent, screenWidth / longest, screenHeight / longest)
+        GLES20.glUniform1f(copyAxis, (turn % 2).toFloat())
+        GLES20.glUniform1f(copyTexel, 1f / sizes[0])
+        GLES20.glUniformMatrix4fv(copyMatrix, 1, false, matrix, 0)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        rebuildBlurLevels()
     }
 
     fun bind(program: Int, width: Int, height: Int) {
@@ -152,6 +229,7 @@ internal class GlassBlurPyramid(size: Int, private val vertices: FloatBuffer) {
         GLES20.glDeleteTextures(LEVELS, scratch, 0)
         GLES20.glDeleteFramebuffers(1, intArrayOf(framebuffer), 0)
         GLES20.glDeleteProgram(copy)
+        GLES20.glDeleteProgram(copy2d)
         GLES20.glDeleteProgram(blur)
     }
 
@@ -175,6 +253,55 @@ internal class GlassBlurPyramid(size: Int, private val vertices: FloatBuffer) {
                 "if(horizontalAxis<.5)p.x=clamp(p.x,lo.x,hi.x);else p.y=clamp(p.y,lo.y,hi.y);" +
                 "if(p.x<0.||p.y<0.||p.x>1.||p.y>1.){gl_FragColor=vec4(0.,0.,0.,1.);return;}" +
                 "gl_FragColor=texture2D(source,(tex*vec4(p.x,1.-p.y,0.,1.)).xy);}"
+
+        private const val COPY_2D_FRAG =
+            "precision highp float;uniform sampler2D source;varying vec2 uv;" +
+                "void main(){gl_FragColor=texture2D(source,vec2(uv.x,1.-uv.y));}"
+
+        /**
+         * Secondary-display projection shader:
+         * - Maps source content centered without stretching or mirroring;
+         * - When aspect ratios differ (e.g. inner 1916×2160 mirrored to outer 1080×2520 or vice versa),
+         *   fills uncovered wings with soft blurred edge wings (`edgeBlur`) and smooth feathering.
+         */
+        const val SECONDARY_FRAG =
+            "precision highp float;" +
+                "uniform sampler2D level0,level1,level2,level3,level4,level5,level6;" +
+                "uniform float contentScale,edgeBlur,screenDarkness;" +
+                "uniform vec2 srcScreen,dstScreen;" +
+                "varying vec2 uv;" +
+                "vec3 sampleLvl(vec2 p,float l){" +
+                "vec3 c;if(l<.5)c=texture2D(level0,p).rgb;else if(l<1.5)c=texture2D(level1,p).rgb;" +
+                "else if(l<2.5)c=texture2D(level2,p).rgb;else if(l<3.5)c=texture2D(level3,p).rgb;" +
+                "else if(l<4.5)c=texture2D(level4,p).rgb;else if(l<5.5)c=texture2D(level5,p).rgb;" +
+                "else c=texture2D(level6,p).rgb;return c;}" +
+                "vec2 toPyramid(vec2 p){vec2 ext=srcScreen/max(srcScreen.x,srcScreen.y);" +
+                "vec2 q=(1.-ext)*.5+clamp(p,0.,1.)*ext;q=(1.-contentScale)*.5+q*contentScale;" +
+                "q.y=1.-q.y;return q;}" +
+                "void main(){" +
+                "if(screenDarkness>.999){gl_FragColor=vec4(0.,0.,0.,1.);return;}" +
+                "float srcAspect=srcScreen.x/max(srcScreen.y,1.);" +
+                "float dstAspect=dstScreen.x/max(dstScreen.y,1.);" +
+                "vec2 mapped=uv;" +
+                "float inside=1.;" +
+                "if(dstAspect>srcAspect){" +
+                "  float w=srcAspect/dstAspect;" +
+                "  mapped.x=(uv.x-.5)/w+.5;" +
+                "  float edge=min(mapped.x,1.-mapped.x);" +
+                "  inside=smoothstep(-.02,.015,edge);" +
+                "}else if(dstAspect<srcAspect){" +
+                "  float h=dstAspect/srcAspect;" +
+                "  mapped.y=(uv.y-.5)/h+.5;" +
+                "  float edge=min(mapped.y,1.-mapped.y);" +
+                "  inside=smoothstep(-.02,.015,edge);" +
+                "}" +
+                "vec3 crisp=sampleLvl(toPyramid(mapped),clamp(edgeBlur*.25,0.,2.));" +
+                "vec2 cover=uv;" +
+                "if(dstAspect>srcAspect){float s=srcAspect/dstAspect;cover.y=(uv.y-.5)*s+.5;}" +
+                "else{float s=dstAspect/srcAspect;cover.x=(uv.x-.5)*s+.5;}" +
+                "vec3 wing=sampleLvl(toPyramid(cover),clamp(max(edgeBlur,4.5),0.,6.))*.78;" +
+                "vec3 outC=mix(wing,crisp,inside)*(1.-screenDarkness);" +
+                "gl_FragColor=vec4(outC,1.);}"
 
         private const val BLUR_FRAG =
             "precision highp float;uniform sampler2D source;uniform vec2 stepSize;varying vec2 uv;" +

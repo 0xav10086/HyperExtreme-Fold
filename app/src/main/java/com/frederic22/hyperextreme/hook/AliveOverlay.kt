@@ -42,6 +42,9 @@ internal object AliveOverlay {
     /** 解锁淡出进行中：这期间不再让渲染器推 alpha（但几何照推）。 */
     @Volatile private var fading = false
 
+    /** AOD 态（如 HyperOS 3 非全屏 AOD 或 PROP_DEPTH=0）主动隐藏主体层，禁止帧回调翻回可见。 */
+    @Volatile private var aodHidden = false
+
     /**
      * 锁屏态主体该用的缩放：**跟壁纸 leash 的预放大同步**（照 `SpatialOverlay` / `RasterOverlay`）。
      *
@@ -179,6 +182,7 @@ internal object AliveOverlay {
     }
 
     private fun disabledOnMain() {
+        aodHidden = false
         runCatching { detach() }
         runCatching { restoreSystemSubject() }
     }
@@ -206,13 +210,16 @@ internal object AliveOverlay {
         view = v
         installedKey = key
         fading = false
+        val hideNow = aodHidden || curAlpha <= 0.004f ||
+            HookRuntime.systemProperty(AliveFlag.PROP_DEPTH) != "1"
+        val startAlpha = if (hideNow) 0f else curAlpha
         // 出生就带上 leash 预放大与当前 alpha（否则第一次进锁屏会差 5%、
         // 桌面→AOD 那一瞬会冒出一个不透明的主体）
         v.layer.scaleX = leashScale
         v.layer.scaleY = leashScale
-        v.layer.alpha = curAlpha
-        // AOD 里插入（curAlpha=0）就别画
-        v.layer.visibility = if (curAlpha <= 0.004f) View.INVISIBLE else View.VISIBLE
+        v.layer.alpha = startAlpha
+        // AOD 里插入或隐藏态（curAlpha=0）就别画
+        v.layer.visibility = if (hideNow) View.INVISIBLE else View.VISIBLE
         runCatching { AliveRenderer.requestSubjectRefresh() }
         HookRuntime.log("ALIVE 景深 前景主体已插入（key=$key，host=${host.javaClass.simpleName}）")
 
@@ -238,6 +245,7 @@ internal object AliveOverlay {
         val v = view ?: return
         view = null
         installedKey = ""
+        aodHidden = false
         runCatching { (v.layer.parent as? ViewGroup)?.removeView(v.layer) }
     }
 
@@ -250,8 +258,8 @@ internal object AliveOverlay {
             BitmapFactory.decodeStream(it, null, bounds)
         }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        // 取景和尺寸必须与锁屏底图一致。
-        val screen = AliveCrop.screenSize(ctx)
+        // 取景和尺寸必须与 AliveRenderer 锁屏底图口径完全一致（折叠屏内外屏/旋转兼容）。
+        val screen = AliveRenderer.currentScreenSize() ?: HookRuntime.wallpaperScreenSize()
         val dstW = screen.width
         val dstH = screen.height
         var sample = 1
@@ -282,15 +290,64 @@ internal object AliveOverlay {
 
     // 主体由 GL 线程直接提交。仅淡出结束时需要恢复 View 属性。
     fun onSubjectFrame() {
-        if (view == null || fading || curAlpha == 1f) return
+        if (view == null || fading || aodHidden || curAlpha == 1f) return
+        if (HookRuntime.systemProperty(AliveFlag.PROP_DEPTH) != "1") return
         mainHandler.post {
             val v = view ?: return@post
-            if (!fading) {
+            if (!fading && !aodHidden && HookRuntime.systemProperty(AliveFlag.PROP_DEPTH) == "1") {
                 curAlpha = 1f
                 v.layer.alpha = 1f
                 v.layer.visibility = View.VISIBLE
             }
         }
+    }
+
+    /** 进入 AOD 且不应显示主体层（HyperOS 3 非全屏 AOD 或 PROP_DEPTH=0）：隐藏并提交清空帧。 */
+    fun hideForAod(reason: String) {
+        val changed = !aodHidden || curAlpha > 0.004f
+        aodHidden = true
+        curAlpha = 0f
+        val v = view
+        if (changed) HookRuntime.log("ALIVE 景深 AOD 隐藏主体层（$reason，hasView=${v != null}）")
+        if (v == null) return
+        val apply = {
+            if (view === v) {
+                v.layer.animate().cancel()
+                v.layer.alpha = 0f
+                v.layer.visibility = View.INVISIBLE
+                v.layer.requestFrame()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) apply()
+        else mainHandler.post { runCatching { apply() } }
+    }
+
+    /** 退出 AOD 回到锁屏：仅当当前槽位启用景深时恢复前景层可见并请求重绘。 */
+    fun showAfterAod() {
+        if (HookRuntime.systemProperty(AliveFlag.PROP_DEPTH) != "1") {
+            aodHidden = true
+            curAlpha = 0f
+            onDisabled()
+            return
+        }
+        val wasHidden = aodHidden
+        aodHidden = false
+        fading = false
+        curAlpha = 1f
+        val v = view ?: return
+        if (wasHidden) HookRuntime.log("ALIVE 景深 退出 AOD 恢复主体层")
+        val apply = {
+            if (view === v && !aodHidden && HookRuntime.systemProperty(AliveFlag.PROP_DEPTH) == "1") {
+                v.layer.animate().cancel()
+                v.layer.alpha = 1f
+                v.layer.visibility = View.VISIBLE
+                v.layer.scaleX = leashScale
+                v.layer.scaleY = leashScale
+                v.layer.requestFrame()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) apply()
+        else mainHandler.post { runCatching { apply() } }
     }
 
     /** 结束解锁淡出，交还给 GL 帧回调恢复透明度。 */
@@ -323,9 +380,16 @@ internal object AliveOverlay {
 
     /** 回锁屏 / 重新亮屏：复位到「不透明」。几何由 GL 线程统一采样。 */
     fun resetAlpha() {
+        if (HookRuntime.systemProperty(AliveFlag.PROP_DEPTH) != "1") {
+            aodHidden = true
+            curAlpha = 0f
+            onDisabled()
+            return
+        }
         // ⚠️ `fading` 要先清 —— 否则 view 还没建（首次进锁屏）时下面 return，
         //    标志就永久卡 true，之后所有主体帧全被挡掉。
         fading = false
+        aodHidden = false
         curAlpha = 1f
         val v = view ?: return
         mainHandler.post {

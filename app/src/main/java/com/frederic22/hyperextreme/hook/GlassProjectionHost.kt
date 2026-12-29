@@ -3,19 +3,26 @@ package com.frederic22.hyperextreme.hook
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 0xav10086
 //
-// SystemUI-resident real-time GlassProjection engine (2026-12-14, 0xav10086).
+// SystemUI-resident real-time GlassProjection engine (dual-screen + handoff fade).
 // Visual pipeline, blur pyramid, motion gating and custom switch-angle model adapted from
 // GlassProjection / TabFold (MIT License: Copyright (c) 2026 spideytznn and GlassProjection
 // contributors; Copyright (c) 2026 6ZLeo and TabFold contributors; inspired by Elijah Semyonov).
 //
 // Runs directly inside `com.android.systemui` (Uid=1000), requiring zero AccessibilityService,
 // zero Wireless ADB and zero Shizuku. Completely orthogonal to HEF's wallpaper chains.
+//
+// HARD RULES (AGENTS.md §4.1):
+// - NEVER set `mirror.surface = null` on idle and rebind the same Surface (Android 16 stops frames).
+// - NEVER arm cover early at 20° or pass `targetInner=true` into `FOLD_FRAG` for primary cover.
+// - ALWAYS destroy `he-glass-secondary` immediately when Display 1 leaves STATE_ON (avoid SyncGroup 2s stall).
+// - ALWAYS apply `setSkipScreenshot(true)` and `setTrustedOverlay(true)` on both primary & secondary overlays.
 
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Point
@@ -26,6 +33,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.net.Uri
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -48,6 +56,9 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
 import com.frederic22.hyperextreme.data.GlassFlag
+import com.frederic22.hyperextreme.data.MaskProvider
+import java.io.File
+import java.io.FileOutputStream
 import java.lang.reflect.Method
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -62,6 +73,11 @@ internal object GlassProjectionHost {
     private const val TYPE_DIG_SWITCH = 33171103
     private const val POLL_MS = 350L
     private const val DEFAULT_BUFFER_SIZE = 1260
+
+    private const val SNAP_DISK_COOLDOWN_MS = 15_000L
+    private const val READ_PIXELS_SLOW_MS = 150L
+    private const val READ_PIXELS_TRIP_COUNT = 3
+    private val SLOTS = arrayOf("inner_home", "inner_lock", "outer_home", "outer_lock")
 
     private val started = AtomicBoolean(false)
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
@@ -95,7 +111,9 @@ internal object GlassProjectionHost {
                                         "GLASS 启动引擎（blur=${next.blurPercent}% start=${next.startAngle}° " +
                                             "stretch=${next.stretchPercent}% hold=${next.holdSeconds}s " +
                                             "global=${next.globalMode} customSwitch=${next.customSwitch} " +
-                                            "open=${next.openAngle}° close=${next.closeAngle}°）",
+                                            "open=${next.openAngle}° close=${next.closeAngle}° " +
+                                            "dual=${next.dualScreen} hotSwap=${next.hotSwap} " +
+                                            "handoffFade=${next.handoffFade}）",
                                     )
                                     val created = Engine(ctx.applicationContext)
                                     engine = created
@@ -104,7 +122,6 @@ internal object GlassProjectionHost {
                                     eng.updateConfig(next)
                                 }
                             } else if (!prevActive) {
-                                // Context not ready yet; retry next tick
                                 lastConfig = null
                             }
                         } else if (prevActive || engine != null) {
@@ -112,7 +129,6 @@ internal object GlassProjectionHost {
                             stopEngine()
                         }
                     } else if (next.active && engine == null) {
-                        // Retry startup once Context becomes available
                         val ctx = HookRuntime.appContext()
                         if (ctx != null) {
                             HookRuntime.log("GLASS Context 就绪 → 启动引擎")
@@ -147,11 +163,14 @@ internal object GlassProjectionHost {
             blurPercent = propInt(GlassFlag.PROP_BLUR, GlassFlag.DEFAULT_BLUR).coerceIn(0, 200),
             startAngle = propInt(GlassFlag.PROP_START_ANGLE, GlassFlag.DEFAULT_START_ANGLE).coerceIn(1, 30),
             stretchPercent = propInt(GlassFlag.PROP_STRETCH, GlassFlag.DEFAULT_STRETCH).coerceIn(0, 125),
-            holdSeconds = propInt(GlassFlag.PROP_HOLD_SEC, GlassFlag.DEFAULT_HOLD_SEC).coerceIn(1, 10),
+            holdSeconds = propInt(GlassFlag.PROP_HOLD_SEC, GlassFlag.DEFAULT_HOLD_SEC).coerceIn(0, 10),
             globalMode = HookRuntime.systemProperty(GlassFlag.PROP_GLOBAL) == "1",
             customSwitch = HookRuntime.systemProperty(GlassFlag.PROP_CUSTOM_SWITCH) == "1",
-            openAngle = propInt(GlassFlag.PROP_OPEN_ANGLE, GlassFlag.DEFAULT_OPEN_ANGLE).coerceIn(10, 170),
-            closeAngle = propInt(GlassFlag.PROP_CLOSE_ANGLE, GlassFlag.DEFAULT_CLOSE_ANGLE).coerceIn(10, 170),
+            openAngle = propInt(GlassFlag.PROP_OPEN_ANGLE, GlassFlag.DEFAULT_OPEN_ANGLE).coerceIn(5, 175),
+            closeAngle = propInt(GlassFlag.PROP_CLOSE_ANGLE, GlassFlag.DEFAULT_CLOSE_ANGLE).coerceIn(2, 170),
+            dualScreen = HookRuntime.systemProperty(GlassFlag.PROP_DUAL_SCREEN) == "1",
+            hotSwap = HookRuntime.systemProperty(GlassFlag.PROP_HOT_SWAP) == "1",
+            handoffFade = HookRuntime.systemProperty(GlassFlag.PROP_HANDOFF_FADE) != "0",
         )
     }
 
@@ -193,9 +212,25 @@ internal object GlassProjectionHost {
         @Volatile
         private var pose = GlassFoldPose(physicalSensor = false, contactSupported = false)
 
+        // Primary overlay Surface
         private val outputSurfaceRef = AtomicReference<Surface?>(null)
         @Volatile
         private var surfaceGen = 0
+
+        // Secondary display overlay (`he-glass-secondary` on Display 1)
+        @Volatile
+        private var secDisplayId = -1
+        @Volatile
+        private var secWidth = 1080
+        @Volatile
+        private var secHeight = 2520
+        @Volatile
+        private var secDisplayOn = false
+        private val secOutputSurfaceRef = AtomicReference<Surface?>(null)
+        @Volatile
+        private var secSurfaceGen = 0
+        private var secWm: WindowManager? = null
+        private var secOverlayView: SurfaceView? = null
 
         private var sensorThread: HandlerThread? = null
         private var sensorHandler: Handler? = null
@@ -214,9 +249,18 @@ internal object GlassProjectionHost {
         private var screenReceiver: BroadcastReceiver? = null
         private var renderThread: Thread? = null
 
-        private val bufferSize: Int = computeBufferSize()
+        // Fixed 1260×1260 render buffer so snapshots remain compatible across folded/unfolded restarts.
+        private val bufferSize: Int = DEFAULT_BUFFER_SIZE
 
-        // DeviceStateManagerGlobal reflection for optional custom switch angles
+        // Snapshot persistence state
+        private val diskWriteCooldown = HashMap<String, Long>()
+        private val pendingDiskBitmaps = HashMap<String, Bitmap>()
+        private val pendingDiskLock = Any()
+        private var slowReadStreak = 0
+        private var readPixelsTripped = false
+        private var snapshotDiskThread: Thread? = null
+
+        // DeviceStateManagerGlobal reflection for custom switch angles & dual-screen states 5/6
         private var dsmGlobal: Any? = null
         private var dsmRequest: Method? = null
         private var dsmCancel: Method? = null
@@ -251,11 +295,27 @@ internal object GlassProjectionHost {
         }
 
         private val displayListener = object : DisplayManager.DisplayListener {
-            override fun onDisplayAdded(displayId: Int) = Unit
-            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayAdded(displayId: Int) {
+                if (displayId == Display.DEFAULT_DISPLAY) return
+                refreshSecondaryDisplay()
+                wake()
+            }
+
+            override fun onDisplayRemoved(displayId: Int) {
+                if (displayId == secDisplayId) {
+                    secDisplayId = -1
+                    secDisplayOn = false
+                    mainHandler.post { detachSecondaryOverlayWindow("display_removed") }
+                    wake()
+                }
+            }
+
             override fun onDisplayChanged(displayId: Int) {
-                if (displayId != Display.DEFAULT_DISPLAY) return
-                refreshDisplayGeometry()
+                if (displayId == Display.DEFAULT_DISPLAY) {
+                    refreshDisplayGeometry()
+                } else {
+                    refreshSecondaryDisplay()
+                }
                 wake()
             }
         }
@@ -273,6 +333,7 @@ internal object GlassProjectionHost {
             powerManager = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
             screenOn = runCatching { powerManager?.isInteractive != false }.getOrDefault(true)
             refreshDisplayGeometry()
+            refreshSecondaryDisplay()
             initDeviceStateReflection()
 
             val st = HandlerThread("he-glass-sensor").apply { isDaemon = true; start() }
@@ -292,12 +353,14 @@ internal object GlassProjectionHost {
                         Intent.ACTION_SCREEN_ON -> {
                             screenOn = true
                             refreshDisplayGeometry()
+                            refreshSecondaryDisplay()
                             sh.post { registerSensors() }
                             wake()
                         }
                         Intent.ACTION_SCREEN_OFF -> {
                             screenOn = false
                             setBlackoutVisible(false)
+                            mainHandler.post { detachSecondaryOverlayWindow("screen_off") }
                             sh.post {
                                 unregisterSensors()
                                 cancelDeviceStateOverride("screen_off")
@@ -328,7 +391,10 @@ internal object GlassProjectionHost {
                 sh.post { registerSensors() }
             }
 
-            mainHandler.post { attachOverlayWindow() }
+            mainHandler.post {
+                attachOverlayWindow()
+                syncSecondaryOverlayWindow()
+            }
 
             val rt = Thread({ renderLoop() }, "he-glass-gpu").apply { isDaemon = true }
             renderThread = rt
@@ -336,13 +402,14 @@ internal object GlassProjectionHost {
         }
 
         fun updateConfig(next: GlassFlag.Config) {
-            val prevSwitch = cfg.customSwitch
+            val prevSwitch = cfg.customSwitch || cfg.dualScreen
             cfg = next
-            if (prevSwitch && !next.customSwitch) {
+            if (prevSwitch && !next.customSwitch && !next.dualScreen) {
                 sensorHandler?.post { cancelDeviceStateOverride("disabled") }
-            } else if (next.customSwitch) {
+            } else if (next.customSwitch || next.dualScreen) {
                 sensorHandler?.post { updateCustomSwitchIfNeeded() }
             }
+            mainHandler.post { syncSecondaryOverlayWindow() }
             wake()
         }
 
@@ -356,12 +423,19 @@ internal object GlassProjectionHost {
                 unregisterSensors()
                 cancelDeviceStateOverride("stop")
             }
-            mainHandler.post { detachOverlayWindow() }
+            mainHandler.post {
+                detachSecondaryOverlayWindow("stop")
+                detachOverlayWindow()
+            }
             runCatching { renderThread?.join(1500) }
             renderThread = null
             runCatching { sensorThread?.quitSafely() }
             sensorThread = null
             sensorHandler = null
+            synchronized(pendingDiskLock) {
+                pendingDiskBitmaps.values.forEach { runCatching { if (!it.isRecycled) it.recycle() } }
+                pendingDiskBitmaps.clear()
+            }
             HookRuntime.log("GLASS 引擎已停止")
         }
 
@@ -382,17 +456,25 @@ internal object GlassProjectionHost {
             }
         }
 
-        private fun computeBufferSize(): Int {
-            val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
-            val d = dm?.getDisplay(Display.DEFAULT_DISPLAY)
-            val pt = Point()
-            if (d != null) {
-                @Suppress("DEPRECATION")
-                d.getRealSize(pt)
-                val maxEdge = max(pt.x, pt.y)
-                if (maxEdge >= 2000) return (maxEdge / 2).coerceIn(1080, 1280)
+        private fun currentSlot(): String {
+            val inner = innerDisplay
+            val locked = ForegroundGate.zone == ForegroundGate.KEYGUARD
+            return when {
+                inner && locked -> "inner_lock"
+                inner -> "inner_home"
+                locked -> "outer_lock"
+                else -> "outer_home"
             }
-            return DEFAULT_BUFFER_SIZE
+        }
+
+        private fun targetSecondarySlot(): String {
+            val locked = ForegroundGate.zone == ForegroundGate.KEYGUARD
+            return when {
+                !innerDisplay && locked -> "inner_lock"
+                !innerDisplay -> "inner_home"
+                locked -> "outer_lock"
+                else -> "outer_home"
+            }
         }
 
         private fun refreshDisplayGeometry() {
@@ -414,6 +496,64 @@ internal object GlassProjectionHost {
                 innerDisplay = inner
                 sceneStartedAt = SystemClock.uptimeMillis()
                 HookRuntime.log("GLASS 几何变化：${w}×${h} rot=$rot inner=$inner stateOn=$stateOn")
+            }
+        }
+
+        private fun refreshSecondaryDisplay() {
+            val dm = displayManager ?: return
+            val displays = runCatching { dm.displays }.getOrNull().orEmpty()
+            val getType = runCatching { Display::class.java.getMethod("getType") }.getOrNull()
+            val sec = displays.firstOrNull { d ->
+                d.displayId != Display.DEFAULT_DISPLAY &&
+                    (runCatching { getType?.invoke(d) as? Int }.getOrNull() == 1) // Display.TYPE_INTERNAL
+            } ?: displays.firstOrNull { d ->
+                d.displayId != Display.DEFAULT_DISPLAY &&
+                    d.name != "he-glass-mirror" &&
+                    d.flags and Display.FLAG_PRIVATE == 0
+            }
+            if (sec == null) {
+                if (secDisplayId >= 0 || secOverlayView != null) {
+                    secDisplayId = -1
+                    secDisplayOn = false
+                    mainHandler.post { detachSecondaryOverlayWindow("no_secondary_display") }
+                }
+                return
+            }
+            val pt = Point()
+            @Suppress("DEPRECATION")
+            sec.getRealSize(pt)
+            val isOn = sec.state == Display.STATE_ON
+            secDisplayId = sec.displayId
+            if (pt.x > 0 && pt.y > 0) {
+                secWidth = pt.x
+                secHeight = pt.y
+            }
+            val prevOn = secDisplayOn
+            secDisplayOn = isOn
+            if (prevOn != isOn) {
+                HookRuntime.log("GLASS 副屏状态：id=${sec.displayId} ${secWidth}×${secHeight} stateOn=$isOn")
+            }
+            // REDLINE #5: Destroy he-glass-secondary IMMEDIATELY when Display 1 leaves STATE_ON.
+            mainHandler.post {
+                if (isOn && cfg.dualScreen && running.get() && screenOn) {
+                    attachSecondaryOverlayWindow(sec)
+                } else {
+                    detachSecondaryOverlayWindow("state_off_or_disabled")
+                }
+            }
+        }
+
+        private fun syncSecondaryOverlayWindow() {
+            if (!cfg.dualScreen || !running.get() || !screenOn) {
+                detachSecondaryOverlayWindow("config_sync_off")
+                return
+            }
+            val dm = displayManager ?: return
+            val sec = if (secDisplayId >= 0) runCatching { dm.getDisplay(secDisplayId) }.getOrNull() else null
+            if (sec != null && sec.state == Display.STATE_ON) {
+                attachSecondaryOverlayWindow(sec)
+            } else {
+                detachSecondaryOverlayWindow("secondary_not_on")
             }
         }
 
@@ -443,7 +583,6 @@ internal object GlassProjectionHost {
                 "GLASS 传感器注册：hinge=$okHinge(${hinge?.name ?: "none"}) " +
                     "fold_status=$okFold(${foldSensor?.name ?: "none"})",
             )
-            // One-shot diagnostic read of akmhallswitch if present (unregisters after 1st sample)
             val digSensor = runCatching { sm.getDefaultSensor(TYPE_DIG_SWITCH) }.getOrNull()
             if (digSensor != null) {
                 val once = object : SensorEventListener {
@@ -464,12 +603,6 @@ internal object GlassProjectionHost {
             sensorsRegistered = false
         }
 
-        /**
-         * 交互态与场景门控：只认真正亮灭屏（[screenOn] / `PowerManager.isInteractive`），
-         * **不认**切屏过渡期短暂闪烁的 `Display.STATE_OFF`（[displayOn]）。
-         * 否则自定义切屏刚发出 `requestState(0/2)` 后 ~70ms 面板断电瞬间会被误判为
-         * `allowed=false` → 立即 `cancelStateRequest()`，引发 1916×2160 ↔ 1080×2520 高频震荡并打乱桌面布局。
-         */
         private fun isInteractiveScope(c: GlassFlag.Config): Boolean {
             if (!screenOn) return false
             if (c.globalMode) return true
@@ -481,7 +614,32 @@ internal object GlassProjectionHost {
             return displayOn || fadeActive
         }
 
-        // ─────────────────────── Overlay Window (Main Thread) ───────────────────────
+        // ─────────────────────── Overlay Windows (Main Thread) ───────────────────────
+
+        private fun createOverlayParams(titleName: String): WindowManager.LayoutParams {
+            return WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                2026, // TYPE_DISPLAY_OVERLAY
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                title = titleName
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                preferredRefreshRate = 120f
+                runCatching { fitInsetsTypes = 0 }
+                runCatching {
+                    WindowManager.LayoutParams::class.java
+                        .getMethod("setTrustedOverlay")
+                        .invoke(this)
+                }
+            }
+        }
 
         private fun attachOverlayWindow() {
             if (!running.get() || overlayView != null) return
@@ -492,7 +650,7 @@ internal object GlassProjectionHost {
             }
             wm = windowManager
             val sv = SurfaceView(ctx)
-            sv.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            sv.setBackgroundColor(Color.TRANSPARENT)
             sv.setZOrderOnTop(true)
             sv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             if (Build.VERSION.SDK_INT >= 34) {
@@ -505,15 +663,17 @@ internal object GlassProjectionHost {
                     runCatching {
                         holder.surface.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
                     }
-                    applySkipScreenshot(sv, "surfaceCreated")
-                    mainHandler.postDelayed({ if (overlayView === sv) applySkipScreenshot(sv, "delayed") }, 150L)
+                    applyLayerFlags(sv, "surfaceCreated", withBlackout = true)
+                    mainHandler.postDelayed({
+                        if (overlayView === sv) applyLayerFlags(sv, "delayed", withBlackout = true)
+                    }, 150L)
                     outputSurfaceRef.set(holder.surface)
                     surfaceGen++
                     wake()
                 }
 
                 override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                    applySkipScreenshot(sv, "surfaceChanged")
+                    applyLayerFlags(sv, "surfaceChanged", withBlackout = true)
                     outputSurfaceRef.set(holder.surface)
                     wake()
                 }
@@ -525,49 +685,21 @@ internal object GlassProjectionHost {
                 }
             })
 
-            val candidateTypes = intArrayOf(
-                2026, // TYPE_DISPLAY_OVERLAY
-                2015, // TYPE_SECURE_SYSTEM_OVERLAY
-                2024, // TYPE_NAVIGATION_BAR_PANEL
-            )
+            val candidateTypes = intArrayOf(2026, 2015, 2024)
             var attachedType = -1
             for (type in candidateTypes) {
-                val lp = WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    type,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                        WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-                    PixelFormat.TRANSLUCENT,
-                ).apply {
-                    gravity = Gravity.TOP or Gravity.START
-                    title = "he-glass-projection"
-                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                    preferredRefreshRate = 120f
-                    runCatching { fitInsetsTypes = 0 }
-                    // 标记为可信系统覆盖层：防止 Android 12+ Untrusted Touch Occlusion 拦截下层
-                    // 全面屏手势（GestureStubLeft/Right/Home，uid=10140）与第三方应用触控。
-                    runCatching {
-                        WindowManager.LayoutParams::class.java
-                            .getMethod("setTrustedOverlay")
-                            .invoke(this)
-                    }
-                }
-                val ok = runCatching { windowManager.addView(sv, lp) }.isSuccess
-                if (ok) {
+                val lp = createOverlayParams("he-glass-projection").apply { this.type = type }
+                if (runCatching { windowManager.addView(sv, lp) }.isSuccess) {
                     attachedType = type
                     break
                 }
             }
             if (attachedType < 0) {
-                HookRuntime.log("GLASS 无法挂载覆盖窗口（全部窗口类型均失败）")
+                HookRuntime.log("GLASS 无法挂载主屏覆盖窗口")
                 return
             }
             overlayView = sv
-            HookRuntime.log("GLASS 覆盖窗口已挂载（type=$attachedType buffer=${bufferSize}×${bufferSize}）")
+            HookRuntime.log("GLASS 主屏覆盖窗口已挂载（type=$attachedType buffer=${bufferSize}×${bufferSize}）")
         }
 
         private fun detachOverlayWindow() {
@@ -578,6 +710,72 @@ internal object GlassProjectionHost {
             surfaceGen++
             runCatching { wm?.removeViewImmediate(sv) }
             wm = null
+        }
+
+        private fun attachSecondaryOverlayWindow(secDisplay: Display) {
+            if (!running.get() || !cfg.dualScreen || secOverlayView != null) return
+            val secCtx = runCatching { ctx.createDisplayContext(secDisplay) }.getOrNull() ?: return
+            val windowManager = secCtx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+            secWm = windowManager
+            val sv = SurfaceView(secCtx)
+            sv.setBackgroundColor(Color.TRANSPARENT)
+            sv.setZOrderOnTop(true)
+            sv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            if (Build.VERSION.SDK_INT >= 34) {
+                runCatching { sv.setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT) }
+            }
+            sv.holder.setFormat(PixelFormat.TRANSLUCENT)
+            sv.holder.setFixedSize(bufferSize, bufferSize)
+            sv.holder.addCallback(object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) {
+                    runCatching {
+                        holder.surface.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                    }
+                    applyLayerFlags(sv, "secSurfaceCreated", withBlackout = false)
+                    secOutputSurfaceRef.set(holder.surface)
+                    secSurfaceGen++
+                    wake()
+                }
+
+                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                    applyLayerFlags(sv, "secSurfaceChanged", withBlackout = false)
+                    secOutputSurfaceRef.set(holder.surface)
+                    wake()
+                }
+
+                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                    secOutputSurfaceRef.set(null)
+                    secSurfaceGen++
+                    wake()
+                }
+            })
+
+            val candidateTypes = intArrayOf(2026, 2015, 2024)
+            var attachedType = -1
+            for (type in candidateTypes) {
+                val lp = createOverlayParams("he-glass-secondary").apply { this.type = type }
+                if (runCatching { windowManager.addView(sv, lp) }.isSuccess) {
+                    attachedType = type
+                    break
+                }
+            }
+            if (attachedType < 0) {
+                HookRuntime.log("GLASS 无法挂载副屏覆盖窗口（display=${secDisplay.displayId}）")
+                secWm = null
+                return
+            }
+            secOverlayView = sv
+            HookRuntime.log("GLASS 副屏覆盖窗口 he-glass-secondary 已挂载（display=${secDisplay.displayId} type=$attachedType）")
+        }
+
+        private fun detachSecondaryOverlayWindow(reason: String) {
+            val sv = secOverlayView ?: return
+            secOverlayView = null
+            secOutputSurfaceRef.set(null)
+            secSurfaceGen++
+            runCatching { secWm?.removeViewImmediate(sv) }
+            secWm = null
+            HookRuntime.log("GLASS 副屏覆盖窗口 he-glass-secondary 已立即销毁（reason=$reason）")
         }
 
         private fun ensureBlackoutControl(rootSc: SurfaceControl, viewSc: SurfaceControl?, setSkip: Method?, setTrusted: Method?) {
@@ -683,7 +881,7 @@ internal object GlassProjectionHost {
             runCatching { if (bmp != null && !bmp.isRecycled) bmp.recycle() }
         }
 
-        private fun applySkipScreenshot(sv: SurfaceView, tag: String) {
+        private fun applyLayerFlags(sv: SurfaceView, tag: String, withBlackout: Boolean) {
             val setSkip = runCatching {
                 SurfaceControl.Transaction::class.java.getMethod(
                     "setSkipScreenshot",
@@ -730,21 +928,79 @@ internal object GlassProjectionHost {
                         }
                     }
                     if (okView || okRoot || trustView || trustRoot) tx.apply()
-                    if (rootSc != null && rootSc.isValid) {
+                    if (withBlackout && rootSc != null && rootSc.isValid) {
                         ensureBlackoutControl(rootSc, vsc, setSkip, setTrusted)
                     }
                 }
             }.onFailure {
                 HookRuntime.log("GLASS setSkipScreenshot/Trusted 异常（$tag）：${it.javaClass.simpleName}: ${it.message}")
             }
-            if (tag == "surfaceCreated" || tag == "delayed") {
+            if (tag == "surfaceCreated" || tag == "secSurfaceCreated") {
                 HookRuntime.log(
                     "GLASS layerFlags($tag): skipView=$okView skipRoot=$okRoot trustView=$trustView trustRoot=$trustRoot",
                 )
             }
         }
 
-        // ─────────────────────── Custom Switch Angle ───────────────────────
+        // ─────────────────────── Snapshot Disk I/O ───────────────────────
+
+        private fun snapshotFile(slot: String) = File(ctx.cacheDir, "glass_snap_$slot.jpg")
+        private fun snapshotMetaFile(slot: String) = File(ctx.cacheDir, "glass_snap_$slot.meta")
+
+        private fun loadSnapshotFallbackBitmap(slot: String): Bitmap? {
+            // 1. Prefer persisted disk snapshot
+            val f = snapshotFile(slot)
+            if (f.isFile && f.length() > 0L) {
+                val bmp = runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+                if (bmp != null) return bmp
+            }
+            // 2. Fallback to MaskProvider foldslot/<slot> (bypasses theme_magic SELinux MCS)
+            return runCatching {
+                val uri = Uri.parse("content://${MaskProvider.AUTHORITY}/${MaskProvider.FOLDSLOT_SEGMENT}/$slot")
+                ctx.contentResolver.openInputStream(uri)?.use { stream ->
+                    val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+                    BitmapFactory.decodeStream(stream, null, opts)
+                }
+            }.getOrNull()
+        }
+
+        private fun enqueueSnapshotDiskWrite(slot: String, bmp: Bitmap) {
+            synchronized(pendingDiskLock) {
+                pendingDiskBitmaps.put(slot, bmp)?.let { old ->
+                    runCatching { if (!old.isRecycled) old.recycle() }
+                }
+                if (snapshotDiskThread?.isAlive == true) return
+                val t = Thread({
+                    while (running.get()) {
+                        val next: Pair<String, Bitmap>? = synchronized(pendingDiskLock) {
+                            val it = pendingDiskBitmaps.entries.iterator()
+                            if (it.hasNext()) {
+                                val e = it.next()
+                                it.remove()
+                                e.key to e.value
+                            } else null
+                        }
+                        if (next == null) break
+                        val (s, bitmap) = next
+                        try {
+                            val out = snapshotFile(s)
+                            FileOutputStream(out).use { fos ->
+                                bitmap.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+                            }
+                            snapshotMetaFile(s).writeText("${bitmap.width}x${bitmap.height}:${System.currentTimeMillis()}")
+                        } catch (t: Throwable) {
+                            HookRuntime.log("GLASS 快照写盘失败($s)：${t.message}")
+                        } finally {
+                            runCatching { if (!bitmap.isRecycled) bitmap.recycle() }
+                        }
+                    }
+                }, "he-glass-snap-io").apply { isDaemon = true }
+                snapshotDiskThread = t
+                t.start()
+            }
+        }
+
+        // ─────────────────────── Custom Switch / Dual Screen ───────────────────────
 
         private fun initDeviceStateReflection() {
             runCatching {
@@ -770,7 +1026,8 @@ internal object GlassProjectionHost {
 
         private fun updateCustomSwitchIfNeeded() {
             val c = cfg
-            if (!c.customSwitch || !dsmAvailable) {
+            val switchEnabled = c.customSwitch || c.dualScreen
+            if (!switchEnabled || !dsmAvailable) {
                 if (activeDeviceState >= 0) cancelDeviceStateOverride("off")
                 return
             }
@@ -778,20 +1035,19 @@ internal object GlassProjectionHost {
             if (now - lastSwitchCheckAt < 30L) return
             lastSwitchCheckAt = now
 
-            earlyModel.configure(c.openAngle, c.closeAngle)
+            earlyModel.configure(c.openAngle, c.closeAngle, dualScreen = c.dualScreen)
             val allowed = running.get() && isInteractiveScope(c)
-            val next = earlyModel.update(pose.angle(), allowed, innerDisplay)
+            val inApp = ForegroundGate.zone == ForegroundGate.APP
+            val next = earlyModel.update(pose.angle(), allowed, innerDisplay, inApp = inApp)
             if (next != activeDeviceState) {
-                // 0 ↔ 2 面板切换之间加 450ms 冷却防抖，避免快速来回微晃打爆 DisplayManager / Launcher；
-                // 释放覆写（next < 0，如 ≤3°、≥175°、灭屏、退回普通应用）不受冷却限制，立刻放行。
                 val isPanelFlip = activeDeviceState >= 0 && next >= 0
                 if (isPanelFlip && now - lastPanelSwitchAt < 450L) return
-                applyDeviceState(next, pose.angle(), allowed)
+                applyDeviceState(next, pose.angle(), allowed, inApp)
                 if (next >= 0) lastPanelSwitchAt = now
             }
         }
 
-        private fun applyDeviceState(next: Int, angle: Float, allowed: Boolean) {
+        private fun applyDeviceState(next: Int, angle: Float, allowed: Boolean, inApp: Boolean) {
             val g = dsmGlobal ?: return
             runCatching {
                 if (next < 0) {
@@ -801,7 +1057,7 @@ internal object GlassProjectionHost {
                     val req = builder?.javaClass?.getMethod("build")?.invoke(builder)
                     dsmRequest?.invoke(g, req, null, null)
                 }
-                HookRuntime.log("GLASS 切屏状态：$activeDeviceState → $next（angle=$angle allowed=$allowed）")
+                HookRuntime.log("GLASS 切屏状态：$activeDeviceState → $next（angle=$angle allowed=$allowed inApp=$inApp）")
                 activeDeviceState = next
             }.onFailure {
                 HookRuntime.log("GLASS 切屏请求异常（state=$next）：${it.javaClass.simpleName}: ${it.message}")
@@ -820,7 +1076,6 @@ internal object GlassProjectionHost {
         // ─────────────────────── GPU Render Loop ───────────────────────
 
         private fun createMirrorVirtualDisplay(inputSurface: Surface): VirtualDisplay? {
-            // Path 1: hidden static DisplayManager.createVirtualDisplay(name, w, h, displayIdToMirror, surface)
             val staticAttempt = runCatching {
                 val m = DisplayManager::class.java.getMethod(
                     "createVirtualDisplay",
@@ -836,16 +1091,9 @@ internal object GlassProjectionHost {
                 HookRuntime.log("GLASS VirtualDisplay 创建成功（static 5-arg ${bufferSize}×${bufferSize}）")
                 return vd
             }
-            val err1 = staticAttempt.exceptionOrNull()
-            HookRuntime.log(
-                "GLASS static createVirtualDisplay 失败：${err1?.javaClass?.simpleName}: " +
-                    "${err1?.cause?.message ?: err1?.message} → 尝试实例接口",
-            )
-
-            // Path 2: DisplayManager instance createVirtualDisplay with AUTO_MIRROR
             val dm = displayManager ?: return null
             val dpi = ctx.resources.displayMetrics.densityDpi.coerceAtLeast(160)
-            val instAttempt = runCatching {
+            return runCatching {
                 dm.createVirtualDisplay(
                     "he-glass-mirror",
                     bufferSize,
@@ -854,17 +1102,11 @@ internal object GlassProjectionHost {
                     inputSurface,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 )
-            }
-            instAttempt.getOrNull()?.let { vd ->
+            }.onSuccess {
                 HookRuntime.log("GLASS VirtualDisplay 创建成功（AUTO_MIRROR ${bufferSize}×${bufferSize}）")
-                return vd
-            }
-            val err2 = instAttempt.exceptionOrNull()
-            HookRuntime.log(
-                "GLASS AUTO_MIRROR createVirtualDisplay 失败：${err2?.javaClass?.simpleName}: " +
-                    "${err2?.cause?.message ?: err2?.message}",
-            )
-            return null
+            }.onFailure { err ->
+                HookRuntime.log("GLASS VirtualDisplay 创建失败：${err.javaClass.simpleName}: ${err.message}")
+            }.getOrNull()
         }
 
         private fun renderLoop() {
@@ -872,18 +1114,24 @@ internal object GlassProjectionHost {
             var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
             var eglConfig: EGLConfig? = null
             var eglWindow: EGLSurface = EGL14.EGL_NO_SURFACE
+            var secEglWindow: EGLSurface = EGL14.EGL_NO_SURFACE
             var boundSurfaceGen = -1
+            var boundSecSurfaceGen = -1
 
             var program = 0
+            var secProgram = 0
             var pyramid: GlassBlurPyramid? = null
+            var secPyramid: GlassBlurPyramid? = null
             var mirror: VirtualDisplay? = null
             var inputSurface: Surface? = null
             var surfaceTexture: SurfaceTexture? = null
             var oesTex = 0
             val sourceReady = AtomicBoolean(false)
+            val snapTex = HashMap<String, Int>()
+            val snapReady = HashSet<String>()
+            var readBuffer: ByteBuffer? = null
 
             try {
-                // Wait for first valid output Surface
                 while (running.get() && outputSurfaceRef.get()?.isValid != true) {
                     awaitWake(wakeVersion, 100L)
                 }
@@ -937,6 +1185,12 @@ internal object GlassProjectionHost {
                 val uDarkness = GLES20.glGetUniformLocation(program, "screenDarkness")
                 val uFade = GLES20.glGetUniformLocation(program, "screenFadeActive")
 
+                secProgram = GlassBlurPyramid.buildProgram(GlassBlurPyramid.SECONDARY_FRAG)
+                val sSrc = GLES20.glGetUniformLocation(secProgram, "srcScreen")
+                val sDst = GLES20.glGetUniformLocation(secProgram, "dstScreen")
+                val sBlur = GLES20.glGetUniformLocation(secProgram, "edgeBlur")
+                val sDark = GLES20.glGetUniformLocation(secProgram, "screenDarkness")
+
                 val textures = IntArray(1)
                 GLES20.glGenTextures(1, textures, 0)
                 oesTex = textures[0]
@@ -954,21 +1208,34 @@ internal object GlassProjectionHost {
                     }, mainHandler)
                 }
                 inputSurface = Surface(surfaceTexture)
+                // REDLINE #3: Keep mirror bound to inputSurface for its entire lifetime (NEVER null + rebind).
                 mirror = createMirrorVirtualDisplay(inputSurface)
                 if (mirror == null) {
                     HookRuntime.log("GLASS 无法创建实时镜像，渲染线程退出")
                     return
                 }
-                // Start detached until projection actually becomes visible (0 idle GPU cost)
-                mirror.surface = null
-                var sourceAttached = false
 
                 val vertices = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer()
                 vertices.put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)).position(0)
                 pyramid = GlassBlurPyramid(bufferSize, vertices)
+                secPyramid = GlassBlurPyramid(bufferSize, vertices)
+
+                // Allocate 4-slot snapshot textures and warm from disk/provider fallback
+                for (slot in SLOTS) {
+                    val tex = pyramid.createSnapshotTexture()
+                    snapTex[slot] = tex
+                    loadSnapshotFallbackBitmap(slot)?.let { bmp ->
+                        try {
+                            secPyramid.uploadLevel0Bitmap(bmp)
+                            secPyramid.copyLevel0To(tex)
+                            snapReady.add(slot)
+                        } finally {
+                            if (!bmp.isRecycled) bmp.recycle()
+                        }
+                    }
+                }
 
                 GLES20.glUseProgram(program)
-                // MATCH_PARENT SurfaceView stretches fixed bufferSize×bufferSize to screen -> canvasSize = 0
                 GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "canvasSize"), 0f)
                 GLES20.glUniform1f(
                     GLES20.glGetUniformLocation(program, "spillFraction"),
@@ -984,31 +1251,32 @@ internal object GlassProjectionHost {
                 var hasTexture = false
                 var previousGeometry = ""
                 var pyramidGeometry = ""
+                var lastSecSlot = ""
 
                 val angleMotion = GlassAngleMotion()
                 val entrance = GlassEntrance()
                 val holdGate = GlassFoldHoldGate()
                 val returnMotion = GlassFoldReturnMotion()
                 val screenFade = GlassScreenFade()
+                val dualFade = GlassDualHandoffFade()
                 val coverLayout = GlassCoverLayoutReady()
                 val idleGate = GlassRenderIdleGate()
                 val drawGate = GlassRenderDrawGate()
                 var wasHeld = false
                 var firstActiveLogged = false
 
-                // Clear initial surface transparent once
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
                 GLES20.glClearColor(0f, 0f, 0f, 0f)
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                 EGL14.eglSwapBuffers(eglDisplay, eglWindow)
 
-                HookRuntime.log("GLASS 渲染管线就绪（buffer=${bufferSize}×${bufferSize}，初始空闲待命）")
+                HookRuntime.log("GLASS 渲染管线就绪（buffer=${bufferSize}×${bufferSize}，常驻绑定镜像，预载快照=${snapReady.size}/4）")
 
                 while (running.get()) {
                     val observedWake = wakeVersion
                     val now = SystemClock.uptimeMillis()
 
-                    // Handle output Surface recreation if WindowManager recreated it
+                    // Handle primary output Surface recreation
                     val currentGen = surfaceGen
                     if (currentGen != boundSurfaceGen) {
                         val s = outputSurfaceRef.get()
@@ -1018,10 +1286,6 @@ internal object GlassProjectionHost {
                             eglWindow = EGL14.EGL_NO_SURFACE
                         }
                         if (s == null || !s.isValid) {
-                            if (sourceAttached) {
-                                mirror.surface = null
-                                sourceAttached = false
-                            }
                             awaitWake(observedWake, 100L)
                             continue
                         }
@@ -1037,8 +1301,28 @@ internal object GlassProjectionHost {
                         drawGate.reset()
                     }
 
+                    // Handle secondary EGLSurface lifecycle
+                    val curSecGen = secSurfaceGen
+                    if (curSecGen != boundSecSurfaceGen) {
+                        if (secEglWindow != EGL14.EGL_NO_SURFACE) {
+                            EGL14.eglDestroySurface(eglDisplay, secEglWindow)
+                            secEglWindow = EGL14.EGL_NO_SURFACE
+                        }
+                        val ss = secOutputSurfaceRef.get()
+                        if (ss != null && ss.isValid) {
+                            secEglWindow = runCatching {
+                                EGL14.eglCreateWindowSurface(
+                                    eglDisplay, eglConfig, ss, intArrayOf(EGL14.EGL_NONE), 0,
+                                )
+                            }.getOrDefault(EGL14.EGL_NO_SURFACE)
+                        }
+                        boundSecSurfaceGen = curSecGen
+                        lastSecSlot = ""
+                    }
+
                     val c = cfg
                     val interactiveAllowed = isInteractiveScope(c)
+                    val inApp = ForegroundGate.zone == ForegroundGate.APP
                     val p = pose
                     val inner = innerDisplay
                     val sw = screenWidth
@@ -1052,13 +1336,37 @@ internal object GlassProjectionHost {
 
                     val rawAngle = p.angle()
                     val fullyOpened = p.fullyOpened()
-                    val allowed = isRenderAllowed(c, screenFade.active())
-                    val poseBlocked = p.blocksProjection() || !allowed
-                    val physicallyBlocked = GlassAngleMotion.hardBlocked(poseBlocked, fullyOpened, inner)
-
+                    // MIX Fold 3 natural flat double-guard: prevents residual tilt seam on first unfold.
+                    val flatGuardBlocked = fullyOpened ||
+                        (inner && p.rawAngle.isFinite() &&
+                            p.rawAngle >= GlassProjectionMath.NATURAL_FLAT_REFERENCE - GlassProjectionMath.FLAT_ENTER_MARGIN)
                     val geomKey = "${sw}x${sh}:$rot:$inner"
                     val sceneChanged = geomKey != previousGeometry
                     if (sceneChanged) previousGeometry = geomKey
+
+                    val sourceChanged = sourceReady.getAndSet(false)
+
+                    // Compute handoff darkness (dual-screen vs single-screen)
+                    val dualDarkness = if (c.dualScreen && interactiveAllowed) {
+                        dualFade.update(
+                            now = now,
+                            angle = rawAngle,
+                            inner = inner,
+                            activeDeviceState = activeDeviceState,
+                            geometry = "${sw}x${sh}:$rot",
+                            freshFrame = sourceChanged,
+                            enabled = c.handoffFade,
+                            inApp = inApp,
+                            closeAngle = c.closeAngle,
+                        )
+                    } else {
+                        dualFade.reset()
+                        0f
+                    }
+
+                    val allowed = isRenderAllowed(c, screenFade.active() || dualFade.active())
+                    val poseBlocked = p.blocksProjection() || flatGuardBlocked || !allowed
+                    val physicallyBlocked = GlassAngleMotion.hardBlocked(poseBlocked, fullyOpened, inner)
 
                     val eased = angleMotion.update(now, rawAngle, inner, poseBlocked, fullyOpened, sceneChanged)
                     val startAngle = c.startAngle
@@ -1076,24 +1384,27 @@ internal object GlassProjectionHost {
                     }
                     wasHeld = held
 
+                    val singleFadeEnabled = !c.dualScreen && c.customSwitch && interactiveAllowed
                     screenFade.configure(c.openAngle, c.closeAngle)
-                    screenFade.update(now, rawAngle, inner, c.customSwitch && interactiveAllowed, held)
+                    screenFade.update(now, rawAngle, inner, singleFadeEnabled, held)
                     val coverToken = screenFade.token()
-                    val fadeActive = screenFade.active()
-                    val darkness = screenFade.darkness()
-                    setBlackoutVisible(screenFade.backing())
+                    val fadeActive = if (c.dualScreen) dualFade.active() else screenFade.active()
+                    val darkness = if (c.dualScreen) dualDarkness else screenFade.darkness()
+                    val fullBlackout = if (c.dualScreen) darkness >= 0.999f else screenFade.backing()
+                    setBlackoutVisible(fullBlackout)
 
-                    val sourceChanged = sourceReady.getAndSet(false)
-                    val coverReady = coverLayout.update(
-                        now = now,
-                        nextToken = coverToken,
-                        started = screenFade.startedAt(),
-                        geometry = "${sw}x${sh}:$rot",
-                        on = displayOn,
-                        valid = sw > 0 && sh > 0,
-                        fresh = sourceChanged,
-                        minimumWait = if (inner) 120L else 450L,
-                    )
+                    val coverReady = if (!c.dualScreen) {
+                        coverLayout.update(
+                            now = now,
+                            nextToken = coverToken,
+                            started = screenFade.startedAt(),
+                            geometry = "${sw}x${sh}:$rot",
+                            on = displayOn,
+                            valid = sw > 0 && sh > 0,
+                            fresh = sourceChanged,
+                            minimumWait = if (inner) 120L else 450L,
+                        )
+                    } else false
                     val waitingForCover = coverToken != 0L && !coverReady
                     val entry = when {
                         waitingForCover -> {
@@ -1107,14 +1418,74 @@ internal object GlassProjectionHost {
                     val amount = returnMotion.update(now, held, physicallyBlocked)
                     val motion = GlassProjectionMath.onsetMotion(endpoint, entry) * amount
                     val finalTilt = tilt * motion
-                    val opacity = if (waitingForCover) {
-                        0f
-                    } else {
-                        GlassProjectionMath.onsetOpacity(endpoint) * GlassFoldReturnMotion.coverage(amount)
+                    val opacity = when {
+                        waitingForCover -> 0f
+                        // REDLINE #4: Never pass inner=true fold-frag slice during dual-screen handoff fade.
+                        c.dualScreen && darkness > 0.001f -> 0f
+                        else -> GlassProjectionMath.onsetOpacity(endpoint) * GlassFoldReturnMotion.coverage(amount)
                     }
 
+                    val secActive = c.dualScreen && secDisplayOn && secEglWindow != EGL14.EGL_NO_SURFACE
                     val idle = idleGate.update(now, opacity > 0f, fadeActive || coverToken != 0L, sceneChanged)
-                    if (idle) {
+
+                    // Update external OES frame if ready (mirror stays bound at all times)
+                    var consumedSource = sourceChanged
+                    if (consumedSource) {
+                        GLES20.glActiveTexture(GLES20.GL_TEXTURE7)
+                        runCatching {
+                            surfaceTexture.updateTexImage()
+                            surfaceTexture.getTransformMatrix(texMatrix)
+                            hasTexture = true
+                        }.onFailure { consumedSource = false }
+                    }
+
+                    val turn = GlassProjectionMath.turn(inner, rot, sw, sh)
+                    val sourceGeomKey = "${sw}x${sh}:$turn"
+
+                    if (hasTexture && (consumedSource || sourceGeomKey != pyramidGeometry)) {
+                        pyramid.update(oesTex, texMatrix, sw, sh, turn)
+                        pyramidGeometry = sourceGeomKey
+
+                        // Capture 4-slot snapshot when idle at steady pose (not fading/tilting)
+                        if (!inApp && !fadeActive && finalTilt < 0.5f && allowed) {
+                            val slot = currentSlot()
+                            snapTex[slot]?.let { dst ->
+                                pyramid.copyLevel0To(dst)
+                                snapReady.add(slot)
+                            }
+                            if (!readPixelsTripped) {
+                                val lastDisk = diskWriteCooldown[slot] ?: 0L
+                                if (now - lastDisk >= SNAP_DISK_COOLDOWN_MS) {
+                                    diskWriteCooldown[slot] = now
+                                    val sz = pyramid.level0Size()
+                                    val buf = readBuffer ?: ByteBuffer.allocateDirect(sz * sz * 4)
+                                        .order(ByteOrder.nativeOrder()).also { readBuffer = it }
+                                    val t0 = SystemClock.uptimeMillis()
+                                    val ok = pyramid.readLevel0Pixels(buf)
+                                    val cost = SystemClock.uptimeMillis() - t0
+                                    if (cost > READ_PIXELS_SLOW_MS) {
+                                        slowReadStreak++
+                                        if (slowReadStreak >= READ_PIXELS_TRIP_COUNT) {
+                                            readPixelsTripped = true
+                                            HookRuntime.log("GLASS glReadPixels 连续 ${READ_PIXELS_TRIP_COUNT} 次超过 ${READ_PIXELS_SLOW_MS}ms，已熔断写盘")
+                                        }
+                                    } else {
+                                        slowReadStreak = 0
+                                    }
+                                    if (ok) {
+                                        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+                                        buf.position(0)
+                                        bmp.copyPixelsFromBuffer(buf)
+                                        enqueueSnapshotDiskWrite(slot, bmp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Render primary window
+                    EGL14.eglMakeCurrent(eglDisplay, eglWindow, eglWindow, eglContext)
+                    if (idle && !secActive) {
                         setBlackoutVisible(false)
                         if (idleGate.clearFrame) {
                             drawGate.reset()
@@ -1123,97 +1494,108 @@ internal object GlassProjectionHost {
                             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                             EGL14.eglSwapBuffers(eglDisplay, eglWindow)
                         }
-                        if (sourceAttached && idleGate.detach(now)) {
-                            mirror.surface = null
-                            sourceAttached = false
-                            hasTexture = false
-                        }
-                        awaitWake(observedWake, if (sourceAttached) 20L else 250L)
+                        awaitWake(observedWake, 250L)
                         continue
                     }
 
-                    if (!firstActiveLogged) {
+                    if (!firstActiveLogged && !idle) {
                         firstActiveLogged = true
                         HookRuntime.log(
-                            "GLASS 首次激活渲染（${sw}×${sh} rot=$rot inner=$inner angle=$rawAngle eased=$eased）",
+                            "GLASS 首次激活渲染（${sw}×${sh} rot=$rot inner=$inner angle=$rawAngle eased=$eased dual=${c.dualScreen}）",
                         )
                     }
 
-                    var consumedSource = sourceChanged
-                    if (!sourceAttached) {
-                        GLES20.glActiveTexture(GLES20.GL_TEXTURE7)
-                        runCatching { surfaceTexture.updateTexImage() }
-                        sourceReady.set(false)
-                        consumedSource = false
-                        hasTexture = false
-                        mirror.surface = inputSurface
-                        sourceAttached = true
-                    }
-
-                    if (consumedSource) {
-                        GLES20.glActiveTexture(GLES20.GL_TEXTURE7)
-                        surfaceTexture.updateTexImage()
-                        surfaceTexture.getTransformMatrix(texMatrix)
-                        hasTexture = true
-                    }
-                    if (!hasTexture) {
-                        // 等待新画面期间如果正在切屏黑底，直接画纯黑帧并继续等待源帧
+                    if (idle) {
+                        if (idleGate.clearFrame) {
+                            drawGate.reset()
+                            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                            GLES20.glClearColor(0f, 0f, 0f, 0f)
+                            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                            EGL14.eglSwapBuffers(eglDisplay, eglWindow)
+                        }
+                    } else if (c.dualScreen && darkness > 0.001f) {
+                        // Full-screen smooth handoff blackout fade (no FOLD_FRAG slice truncation!)
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                        GLES20.glViewport(0, 0, bufferSize, bufferSize)
+                        val a = darkness.coerceIn(0f, 1f)
+                        GLES20.glClearColor(0f, 0f, 0f, a)
+                        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                        EGL14.eglSwapBuffers(eglDisplay, eglWindow)
+                    } else if (!hasTexture) {
                         if (darkness > 0.999f) {
                             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
                             GLES20.glClearColor(0f, 0f, 0f, 1f)
                             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                             EGL14.eglSwapBuffers(eglDisplay, eglWindow)
                         }
+                    } else {
+                        val crop = GlassProjectionMath.cropFraction(eased, inner, c.stretchPercent) * motion
+                        val strength = (c.blurPercent / 100f).coerceIn(0f, 2f)
+                        if (drawGate.draw(
+                                consumedSource, sceneChanged || coverReady,
+                                sw, sh, turn, inner, fadeActive,
+                                finalTilt, crop, opacity, darkness, strength,
+                            )
+                        ) {
+                            pyramid.bind(program, bufferSize, bufferSize)
+                            if (drawGate.parametersChanged) {
+                                GLES20.glUniform1f(uTilt, Math.toRadians(finalTilt.toDouble()).toFloat())
+                                GLES20.glUniform1f(uCrop, crop)
+                                GLES20.glUniform1f(uInner, if (inner) 1f else 0f)
+                                GLES20.glUniform1f(uTurn, turn.toFloat())
+                                GLES20.glUniform1f(uOpacity, opacity)
+                                GLES20.glUniform1f(uStrength, strength)
+                                GLES20.glUniform2f(uScreen, sw.toFloat(), sh.toFloat())
+                                GLES20.glUniform1f(uDarkness, darkness)
+                                GLES20.glUniform1f(uFade, if (fadeActive) 1f else 0f)
+                            }
+                            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                            if (EGL14.eglSwapBuffers(eglDisplay, eglWindow) && coverReady && coverToken != 0L) {
+                                screenFade.contentReady(coverToken, now)
+                            }
+                        }
+                    }
+
+                    // Render secondary window (`he-glass-secondary` on Display 1) when active
+                    if (secActive) {
+                        val secTarget = targetSecondarySlot()
+                        val useLiveMirror = activeDeviceState == GlassProjectionMath.STATE_DUAL_INNER_PRIMARY && inApp
+                        if (EGL14.eglMakeCurrent(eglDisplay, secEglWindow, secEglWindow, eglContext)) {
+                            val activePyr = if (useLiveMirror && hasTexture) {
+                                pyramid
+                            } else {
+                                if (secTarget != lastSecSlot && snapReady.contains(secTarget)) {
+                                    snapTex[secTarget]?.let { src ->
+                                        secPyramid.updateFromLevel0Tex(src)
+                                        lastSecSlot = secTarget
+                                    }
+                                }
+                                if (snapReady.contains(secTarget)) secPyramid else if (hasTexture) pyramid else null
+                            }
+                            if (activePyr != null) {
+                                activePyr.bind(secProgram, bufferSize, bufferSize)
+                                val srcW = if (useLiveMirror) sw.toFloat() else secWidth.toFloat()
+                                val srcH = if (useLiveMirror) sh.toFloat() else secHeight.toFloat()
+                                GLES20.glUniform2f(sSrc, srcW, srcH)
+                                GLES20.glUniform2f(sDst, secWidth.toFloat(), secHeight.toFloat())
+                                GLES20.glUniform1f(sBlur, (c.blurPercent / 100f).coerceIn(0f, 2f) * 2.5f)
+                                GLES20.glUniform1f(sDark, dualDarkness)
+                                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                                EGL14.eglSwapBuffers(eglDisplay, secEglWindow)
+                            }
+                        }
+                        EGL14.eglMakeCurrent(eglDisplay, eglWindow, eglWindow, eglContext)
+                    }
+
+                    if (idle && secActive) {
+                        awaitWake(observedWake, 33L)
+                    } else {
                         awaitWake(observedWake, 8L)
-                        continue
-                    }
-
-                    val turn = GlassProjectionMath.turn(inner, rot, sw, sh)
-                    val sourceGeomKey = "${sw}x${sh}:$turn"
-                    val crop = GlassProjectionMath.cropFraction(eased, inner, c.stretchPercent) * motion
-                    val strength = (c.blurPercent / 100f).coerceIn(0f, 2f)
-
-                    if (!drawGate.draw(
-                            consumedSource, sceneChanged || coverReady,
-                            sw, sh, turn, inner, fadeActive,
-                            finalTilt, crop, opacity, darkness, strength,
-                        )
-                    ) {
-                        awaitWake(observedWake, 8L)
-                        continue
-                    }
-
-                    if (consumedSource || sourceGeomKey != pyramidGeometry) {
-                        pyramid.update(oesTex, texMatrix, sw, sh, turn)
-                        pyramid.bind(program, bufferSize, bufferSize)
-                        pyramidGeometry = sourceGeomKey
-                    }
-
-                    if (drawGate.parametersChanged) {
-                        GLES20.glUniform1f(uTilt, Math.toRadians(finalTilt.toDouble()).toFloat())
-                        GLES20.glUniform1f(uCrop, crop)
-                        GLES20.glUniform1f(uInner, if (inner) 1f else 0f)
-                        GLES20.glUniform1f(uTurn, turn.toFloat())
-                        GLES20.glUniform1f(uOpacity, opacity)
-                        GLES20.glUniform1f(uStrength, strength)
-                        GLES20.glUniform2f(uScreen, sw.toFloat(), sh.toFloat())
-                        GLES20.glUniform1f(uDarkness, darkness)
-                        GLES20.glUniform1f(uFade, if (fadeActive) 1f else 0f)
-                    }
-
-                    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-                    if (!EGL14.eglSwapBuffers(eglDisplay, eglWindow)) {
-                        HookRuntime.log("GLASS eglSwapBuffers 失败，等待下次 surface 恢复")
-                        awaitWake(observedWake, 50L)
-                    } else if (coverReady && coverToken != 0L) {
-                        // 首帧已画在黑底之上，通知 ScreenFade 启动 160ms 平滑渐亮
-                        screenFade.contentReady(coverToken, now)
                     }
                 }
             } catch (t: Throwable) {
                 HookRuntime.log("GLASS 渲染异常：${t.javaClass.simpleName}: ${t.message}")
             } finally {
-                // Clear transparent before tearing down so no frozen frame lingers
                 runCatching {
                     if (eglDisplay != EGL14.EGL_NO_DISPLAY && eglWindow != EGL14.EGL_NO_SURFACE &&
                         eglContext != EGL14.EGL_NO_CONTEXT &&
@@ -1228,12 +1610,21 @@ internal object GlassProjectionHost {
                 runCatching { mirror?.release() }
                 runCatching { inputSurface?.release() }
                 runCatching { surfaceTexture?.release() }
+                runCatching {
+                    if (snapTex.isNotEmpty()) {
+                        val ids = snapTex.values.toIntArray()
+                        GLES20.glDeleteTextures(ids.size, ids, 0)
+                    }
+                }
+                runCatching { secPyramid?.close() }
                 runCatching { pyramid?.close() }
+                runCatching { if (secProgram != 0) GLES20.glDeleteProgram(secProgram) }
                 runCatching { if (program != 0) GLES20.glDeleteProgram(program) }
                 runCatching { if (oesTex != 0) GLES20.glDeleteTextures(1, intArrayOf(oesTex), 0) }
                 runCatching {
                     if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
                         EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                        if (secEglWindow != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, secEglWindow)
                         if (eglWindow != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglWindow)
                         if (eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext)
                         EGL14.eglTerminate(eglDisplay)

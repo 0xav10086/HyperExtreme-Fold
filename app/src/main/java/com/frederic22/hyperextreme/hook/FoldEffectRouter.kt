@@ -410,11 +410,11 @@ internal object FoldEffectRouter {
 
                     if (reuseGlobal) {
                         clearPreMount(ctx, stopLayer = true)
-                        setProp(
-                            AliveFlag.PROP_DEPTH,
-                            if (aliveDepth(spec) || aliveDepth(siblingSpec)) "1" else "0",
-                        )
-                        log("复用全局 Alive 链（${slot.key} ↔ ${sibling.key}，不重启渲染器）")
+                        val wantDepth = aliveDepth(spec)
+                        setProp(AliveFlag.PROP_DEPTH, if (wantDepth) "1" else "0")
+                        if (!wantDepth) runCatching { AliveOverlay.onDisabled() }
+                        runCatching { SpatialForegroundHider.refresh() }
+                        log("复用全局 Alive 链（${slot.key} ↔ ${sibling.key}，depth=${if (wantDepth) 1 else 0}，不重启渲染器）")
                         lastSlot = slot.key
                         lastSpec = spec
                         lastScreenSize = curScreenSize
@@ -787,6 +787,8 @@ internal object FoldEffectRouter {
             }
             EffectKind.ALIVE -> {
                 setProp(AliveFlag.PROP_ACTIVE, "0")
+                runCatching { AliveOverlay.onDisabled() }
+                runCatching { SpatialForegroundHider.onWallpaperStopped() }
                 if (bumpStop) {
                     setProp(HookWallpaperControl.Chain.ALIVE.stopProperty, "fold-${SystemClock.elapsedRealtimeNanos()}")
                 }
@@ -952,9 +954,8 @@ internal object FoldEffectRouter {
         if (id.isEmpty()) return
         val style = p.getOrNull(2)?.toIntOrNull() ?: 0
         val ver = p.getOrNull(3).orEmpty()
-        val siblingSpec = HookRuntime.systemProperty(FoldSlotFlag.specProp(sibling(slot)))
-            .trim().ifEmpty { "none" }
-        val depth = p.getOrNull(4) == "1" || aliveDepth(siblingSpec)
+        // 严格按当前可见槽位的景深开关写入 PROP_DEPTH，避免外屏桌面(depth=0)继承锁屏(depth=1)。
+        val depth = p.getOrNull(4) == "1"
         val display = if (slot.isInner) 0 else 1
         // 同一张卡同时用于锁屏+桌面时挂全局两层；否则按槽位挂锁屏或桌面。
         val scope = when {

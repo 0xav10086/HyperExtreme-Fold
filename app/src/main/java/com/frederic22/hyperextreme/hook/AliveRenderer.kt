@@ -1054,7 +1054,25 @@ internal object AliveRenderer {
      * 只按缩放进度淡出 ⇒ 从桌面进 AOD 时那一层被系统抬起来，主体会「凭空冒出来再淡掉」。
      * 桌面态没有可以对齐的几何，整段恒 0 才是对的。
      */
+    /** 当前渲染器使用的屏幕尺寸（供 [AliveOverlay.readDepth] 对齐口径，避免内外屏旋转错位）。 */
+    internal fun currentScreenSize(): android.util.Size? =
+        if (screenW > 0 && screenH > 0) android.util.Size(screenW, screenH) else null
+
+    private fun depthPropEnabled(): Boolean =
+        HookRuntime.systemProperty(AliveFlag.PROP_DEPTH) == "1"
+
+    private fun isFullScreenAod(): Boolean = runCatching {
+        val ctx = HookRuntime.appContext() ?: return@runCatching false
+        android.provider.Settings.Secure.getInt(ctx.contentResolver, "full_screen_aod_on", 0) == 1
+    }.getOrDefault(false)
+
+    private fun shouldSuppressSubjectInAod(): Boolean {
+        if (!aodActive && mode != 0) return false
+        return !depthPropEnabled() || android.os.Build.VERSION.SDK_INT < 37 || !isFullScreenAod()
+    }
+
     private fun computeSubjectAlpha(now: Long): Float {
+        if (!depthPropEnabled() || shouldSuppressSubjectInAod()) return 0f
         // 留光：轨道已经算好了（含「桌面 → AOD 整段 0」的特例），与背景共用采样时钟
         if (maskStyle) {
             if (mode == 2) return 0f
@@ -1065,6 +1083,7 @@ internal object AliveRenderer {
 
     /** 主体 alpha 的**纯函数版**（同一个 `scale` 给同一个结果）。 */
     private fun subjectAlphaFor(scale: Float): Float {
+        if (mode == 2) return 0f
         // 从桌面进 AOD：整段都不出现（转场结束后 `animating=false` 已在下面落到 0，这里管的是过程）
         if (mode == 0 && (aodFromDesktop || prevMode == 2)) return 0f
         if (!animating || animDur <= 0L) return if (mode == 0) 0f else 1f
@@ -1375,6 +1394,8 @@ internal object AliveRenderer {
                             // 真因就是 AOD 退出路径上 KEYGUARD 重复触发，第二次走了硬切分支）。
                             HookRuntime.log("$TAG scrim=$state ⇒ 回锁屏（AOD，mode=$mode）")
                             resetAodFlags()
+                            if (depthPropEnabled()) runCatching { AliveOverlay.showAfterAod() }
+                            else runCatching { AliveOverlay.onDisabled() }
                             beginWakeMirror()
                             changeMode(1, animate = true)
                             dirty = true
@@ -1487,8 +1508,18 @@ internal object AliveRenderer {
         unlocking = false
         syncDeskAfterAodExit = false
         aodActive = true
-        // 进 AOD 要跟小球缩放 ⇒ 必须结束解锁淡出，否则 scale 被 fading 挡住
-        runCatching { AliveOverlay.endFade() }
+        // HyperOS 3 非全屏 AOD 或当前槽位关闭景深时，强制隐藏主体层并提交清空帧，避免重影或挡住时钟。
+        if (shouldSuppressSubjectInAod()) {
+            subjectAlpha = 0f
+            runCatching {
+                AliveOverlay.hideForAod(
+                    "sdk=${android.os.Build.VERSION.SDK_INT} fullAod=${isFullScreenAod()} depth=${depthPropEnabled()}",
+                )
+            }
+        } else {
+            // 进 AOD 要跟小球缩放 ⇒ 必须结束解锁淡出，否则 scale 被 fading 挡住
+            runCatching { AliveOverlay.endFade() }
+        }
         dim = 1f
         // 先清掉可能残留的双画与它的收尾定时（快速连按电源键时上一轮的还没跑），
         // 下面画完启动帧后会重新打开。
@@ -1649,6 +1680,8 @@ internal object AliveRenderer {
             dim = 1f
             showingDesktop = false
             deskShown = false
+            if (depthPropEnabled()) runCatching { AliveOverlay.showAfterAod() }
+            else runCatching { AliveOverlay.onDisabled() }
             beginWakeMirror()
             if (abs(currentAlpha - 1f) > 0.001f) applyAlpha(lockScs(), 1f)
             // ⚠️ **不无条件收桌面份 alpha**（2026-11-16）：AOD 退出的转场里系统可能同时
@@ -2665,8 +2698,10 @@ internal object AliveRenderer {
     private fun drawSubjectOutput(restore: Boolean = true) {
         val output = subjectOutput ?: return
         val d = display ?: return
-        val clear = !output.visible || !output.depthReady || subjectAlpha <= 0.002f
+        val suppress = !depthPropEnabled() || shouldSuppressSubjectInAod()
+        val clear = !output.visible || !output.depthReady || subjectAlpha <= 0.002f || suppress
         if (clear && output.cleared) return
+        val wasActive = !output.cleared
         val previous = boundWindow
         runCatching {
             check(bindWindow(output.window, "主体")) { "主体窗口绑定失败" }
@@ -2687,6 +2722,11 @@ internal object AliveRenderer {
                 // 包括最后一次清空。只发布序号，绝不等待主线程。
                 output.submitted.incrementAndGet()
                 output.cleared = clear
+                if (clear && wasActive) {
+                    HookRuntime.log(
+                        "$TAG 主体层已提交透明清空帧（aod=$aodActive mode=$mode depth=${depthPropEnabled()} subj=${f(subjectAlpha)}）",
+                    )
+                }
                 if (!clear && output.firstFrame) {
                     output.firstFrame = false
                     HookRuntime.log("$TAG 样式=$aodStyle 主体 EGL 首帧已提交 ${output.width}×${output.height}")
@@ -3029,9 +3069,13 @@ internal object AliveRenderer {
             needCopy = false
         }
 
-        if (!reuseAod) subjectAlpha = computeSubjectAlpha(now)
+        if (!reuseAod) {
+            subjectAlpha = if (!depthPropEnabled() || shouldSuppressSubjectInAod()) 0f else computeSubjectAlpha(now)
+        }
 
-        if (locked && !reuseAod) AliveOverlay.onSubjectFrame()
+        if (locked && !reuseAod && subjectAlpha > 0.002f && !aodActive && depthPropEnabled()) {
+            AliveOverlay.onSubjectFrame()
+        }
 
         // 2. AOD 层 → aodT（源 = 锁屏图的模糊）
         //    桌面份的 ratio 恒为 (0,0,1)，blend 只采样 launcher ⇒ 这一路整段可省。

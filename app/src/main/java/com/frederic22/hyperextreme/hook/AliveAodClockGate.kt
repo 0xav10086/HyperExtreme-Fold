@@ -109,6 +109,7 @@ internal object AliveAodClockGate {
     }
 
     fun onSleepStarted(observer: Any?) {
+        if (Build.VERSION.SDK_INT < 37) return
         val started = SystemClock.elapsedRealtime()
         finish()
         if (!AliveRenderer.isRunning() || ForegroundGate.zone != ForegroundGate.HOME ||
@@ -149,6 +150,7 @@ internal object AliveAodClockGate {
     }
 
     fun finish() {
+        if (Build.VERSION.SDK_INT < 37) return
         val transition = active ?: return
         if (Looper.myLooper() != Looper.getMainLooper()) {
             main.post { if (active === transition) finish() }

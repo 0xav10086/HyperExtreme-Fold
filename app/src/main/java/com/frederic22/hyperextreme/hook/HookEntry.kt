@@ -78,6 +78,13 @@ class HookEntry : XposedModule() {
         }.start()
     }
 
+    override fun onSystemServerStarting(param: XposedModuleInterface.SystemServerStartingParam) {
+        HookRuntime.log("system_server 启动（onSystemServerStarting）：安装 GlassHotSwap")
+        guard("玻璃投影热切换-system_server") {
+            GlassHotSwap.installSystemServer(this, param.classLoader)
+        }
+    }
+
     /**
      * app classloader 就绪、Application 还没创建。这里只挂 hook；
      * 真正的文件替换在第一次读配置时做（那时 Application 已经可用）。
@@ -311,6 +318,7 @@ class HookEntry : XposedModule() {
         guard("动态壁纸柔光玻璃降级保护") { DynamicWallpaperHooks.installGlassFallbackGuard(this, loader) }
         guard("视频景深全屏 AOD") { VideoFullAod.install(this, loader) }
         guard("视频景深背景模糊") { VideoFullAod.installBlur(this, loader) }
+        guard("玻璃投影热切换-CoverLeash屏蔽") { GlassHotSwap.installSystemUi(this, loader) }
         // **HyperMusicCover 共存**（2026-11-14，判据重做见 [Coexist]）。
         //
         // MC 的封面**就是锁屏壁纸纹理**（它 hook 壁纸进程的 `ImageEngineImpl` 换掉要上传的
@@ -2137,7 +2145,7 @@ class HookEntry : XposedModule() {
          * 起因：排查时连续几轮都只能看到旧的「已挂」日志，无法区分"没装新包"和"新逻辑没跑到"。
          * **每次改动都更新它。**
          */
-        const val BUILD_TAG = "2026-12-26 / 1.2.0.0 (20)（fork：HyperExtreme Fold；按需合并上游 v1.1.3–v1.2）"
+        const val BUILD_TAG = "2026-12-29 / 1.2.0.1 (21)（fork：HyperExtreme Fold；修复外屏 Alive AOD 渲染与时钟跳动 + 玻璃投影双屏同亮与交接渐变）"
         /** 第二个作用域（2026-09-28 起）：只为了锁屏那个「自定义锁屏」按钮的层级。 */
         const val SYSTEM_UI_PACKAGE = "com.android.systemui"
 

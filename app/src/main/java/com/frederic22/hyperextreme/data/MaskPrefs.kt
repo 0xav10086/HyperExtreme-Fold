@@ -314,10 +314,10 @@ class MaskPrefs(context: Context) {
     }
 
     val glassHoldSec: Int
-        get() = prefs.getInt(KEY_GLASS_HOLD_SEC, GlassFlag.DEFAULT_HOLD_SEC).coerceIn(1, 10)
+        get() = prefs.getInt(KEY_GLASS_HOLD_SEC, GlassFlag.DEFAULT_HOLD_SEC).coerceIn(0, 10)
 
     fun setGlassHoldSec(value: Int) {
-        prefs.edit().putInt(KEY_GLASS_HOLD_SEC, value.coerceIn(1, 10)).commit()
+        prefs.edit().putInt(KEY_GLASS_HOLD_SEC, value.coerceIn(0, 10)).commit()
     }
 
     val glassGlobal: Boolean
@@ -335,17 +335,38 @@ class MaskPrefs(context: Context) {
     }
 
     val glassOpenAngle: Int
-        get() = prefs.getInt(KEY_GLASS_OPEN_ANGLE, GlassFlag.DEFAULT_OPEN_ANGLE).coerceIn(10, 170)
+        get() = prefs.getInt(KEY_GLASS_OPEN_ANGLE, GlassFlag.DEFAULT_OPEN_ANGLE).coerceIn(5, 175)
 
     fun setGlassOpenAngle(value: Int) {
-        prefs.edit().putInt(KEY_GLASS_OPEN_ANGLE, value.coerceIn(10, 170)).commit()
+        prefs.edit().putInt(KEY_GLASS_OPEN_ANGLE, value.coerceIn(5, 175)).commit()
     }
 
     val glassCloseAngle: Int
-        get() = prefs.getInt(KEY_GLASS_CLOSE_ANGLE, GlassFlag.DEFAULT_CLOSE_ANGLE).coerceIn(10, 170)
+        get() = prefs.getInt(KEY_GLASS_CLOSE_ANGLE, GlassFlag.DEFAULT_CLOSE_ANGLE).coerceIn(2, 170)
 
     fun setGlassCloseAngle(value: Int) {
-        prefs.edit().putInt(KEY_GLASS_CLOSE_ANGLE, value.coerceIn(10, 170)).commit()
+        prefs.edit().putInt(KEY_GLASS_CLOSE_ANGLE, value.coerceIn(2, 170)).commit()
+    }
+
+    val glassDualScreen: Boolean
+        get() = prefs.getBoolean(KEY_GLASS_DUAL_SCREEN, false)
+
+    fun setGlassDualScreen(value: Boolean) {
+        prefs.edit().putBoolean(KEY_GLASS_DUAL_SCREEN, value).commit()
+    }
+
+    val glassHotSwap: Boolean
+        get() = prefs.getBoolean(KEY_GLASS_HOT_SWAP, false)
+
+    fun setGlassHotSwap(value: Boolean) {
+        prefs.edit().putBoolean(KEY_GLASS_HOT_SWAP, value).commit()
+    }
+
+    val glassHandoffFade: Boolean
+        get() = prefs.getBoolean(KEY_GLASS_HANDOFF_FADE, true)
+
+    fun setGlassHandoffFade(value: Boolean) {
+        prefs.edit().putBoolean(KEY_GLASS_HANDOFF_FADE, value).commit()
     }
 
     fun resetGlassDefaults() {
@@ -358,17 +379,20 @@ class MaskPrefs(context: Context) {
             .putBoolean(KEY_GLASS_CUSTOM_SWITCH, false)
             .putInt(KEY_GLASS_OPEN_ANGLE, GlassFlag.DEFAULT_OPEN_ANGLE)
             .putInt(KEY_GLASS_CLOSE_ANGLE, GlassFlag.DEFAULT_CLOSE_ANGLE)
+            .putBoolean(KEY_GLASS_DUAL_SCREEN, false)
+            .putBoolean(KEY_GLASS_HOT_SWAP, false)
+            .putBoolean(KEY_GLASS_HANDOFF_FADE, true)
             .commit()
     }
 
     /**
-     * 「非全屏 AOD 连续过渡」（2026-12-07，**默认开**）。
+     * 「非全屏 AOD 连续过渡」（2026-12-07，**默认开**；HyperOS 3 / SDK < 37 强制返回 false）。
      *
      * 开 = 桌面按电源键时让系统直接走 AOD 联动动画（跳过 ~720ms 纯黑渐隐）；
      * 关 = 系统原版行为。消费方在 SystemUI 的 `AliveDesktopAod`（属性 [AliveFlag.PROP_DESK_AOD]）。
      */
     val aliveDeskAodOn: Boolean
-        get() = prefs.getBoolean(KEY_ALIVE_DESK_AOD, true)
+        get() = if (android.os.Build.VERSION.SDK_INT < 37) false else prefs.getBoolean(KEY_ALIVE_DESK_AOD, true)
 
     fun setAliveDeskAodOn(value: Boolean) {
         prefs.edit().putBoolean(KEY_ALIVE_DESK_AOD, value).commit()
@@ -1692,5 +1716,8 @@ class MaskPrefs(context: Context) {
         const val KEY_GLASS_CUSTOM_SWITCH = "glass_custom_switch"
         const val KEY_GLASS_OPEN_ANGLE = "glass_open_angle"
         const val KEY_GLASS_CLOSE_ANGLE = "glass_close_angle"
+        const val KEY_GLASS_DUAL_SCREEN = "glass_dual_screen"
+        const val KEY_GLASS_HOT_SWAP = "glass_hot_swap"
+        const val KEY_GLASS_HANDOFF_FADE = "glass_handoff_fade"
     }
 }

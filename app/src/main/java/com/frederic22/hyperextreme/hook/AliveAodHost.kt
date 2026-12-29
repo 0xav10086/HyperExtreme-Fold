@@ -75,8 +75,8 @@ internal object AliveAodHost {
     /** `0xFF000000` —— 系统给 AOD 涂的那个不透明纯黑。 */
     private const val BLACK = -0x1000000
 
-    /** 属性读取缓存：hook 都是低频调用，1s 足够。 */
-    private const val CACHE_MS = 1000L
+    /** 属性读取缓存：与 [AliveRenderer.isRunning] 联合判定，100ms 复核避免跨槽位滞后。 */
+    private const val CACHE_MS = 100L
 
     @Volatile private var aliveAt = 0L
     @Volatile private var aliveValue = false
@@ -158,6 +158,10 @@ internal object AliveAodHost {
     }
 
     private fun isAlive(): Boolean {
+        if (!AliveRenderer.isRunning()) {
+            aliveValue = false
+            return false
+        }
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - aliveAt < CACHE_MS) return aliveValue
         aliveValue = HookRuntime.systemProperty(AliveFlag.PROP_ACTIVE) == "1"

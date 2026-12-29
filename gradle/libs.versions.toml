@@ -15,6 +15,7 @@ miuix = "0.9.5-rc06"
 # ONNX Runtime **完整版**（支持 .onnx 与 .ort）：mobile minimal build 缺 ConvInteger /
 # 一堆 custom op，实测跑不动 DA V2 int8，2026-10-22 按用户要求退回完整版。
 onnxruntime-android = "1.31.0"
+junit = "4.13.2"
 
 [libraries]
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidx-activity" }
@@ -27,6 +28,7 @@ miuix-glass = { module = "top.yukonga.miuix.kmp:miuix-glass", version.ref = "miu
 # 0.9.5 新增：材质与描边（EdgeStroke / GlassMaterials / GlassStyles），取代已删除的 blur.highlight
 miuix-material = { module = "top.yukonga.miuix.kmp:miuix-material", version.ref = "miuix" }
 onnxruntime-android = { module = "com.microsoft.onnxruntime:onnxruntime-android", version.ref = "onnxruntime-android" }
+junit = { module = "junit:junit", version.ref = "junit" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
