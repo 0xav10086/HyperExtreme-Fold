@@ -12,11 +12,12 @@ package com.frederic22.hyperextreme.hook
 // - `installSystemUi` suppresses native pure-black CoverLeash while hot-swap is active.
 
 import android.os.SystemClock
-import android.util.SparseArray
 import android.util.SparseIntArray
 import com.frederic22.hyperextreme.data.GlassFlag
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
+import java.lang.reflect.Field
+import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -43,6 +44,40 @@ internal object GlassHotSwap {
         return fromState == 5 || fromState == 6 || toState == 5 || toState == 6
     }
 
+    private fun readDeviceStateId(field: Field?, target: Any, getIdMethod: Method?): Int {
+        return runCatching {
+            val raw = field?.get(target) ?: return@runCatching -1
+            if (raw is Number) {
+                raw.toInt()
+            } else {
+                val m = getIdMethod ?: raw.javaClass.getMethod("getIdentifier").apply { isAccessible = true }
+                (m.invoke(raw) as? Int) ?: -1
+            }
+        }.getOrDefault(-1)
+    }
+
+    private fun findOnEventMethod(listenerCls: Class<*>, logicalDisplayCls: Class<*>?): Method? {
+        var cur: Class<*>? = listenerCls
+        while (cur != null) {
+            val hit = cur.declaredMethods.firstOrNull { m ->
+                m.name == "onLogicalDisplayEventLocked" &&
+                    m.parameterCount == 2 &&
+                    m.parameterTypes[1] == Int::class.javaPrimitiveType &&
+                    (logicalDisplayCls == null || m.parameterTypes[0].isAssignableFrom(logicalDisplayCls))
+            }
+            if (hit != null) {
+                hit.isAccessible = true
+                return hit
+            }
+            cur = cur.superclass
+        }
+        return listenerCls.methods.firstOrNull { m ->
+            m.name == "onLogicalDisplayEventLocked" &&
+                m.parameterCount == 2 &&
+                m.parameterTypes[1] == Int::class.javaPrimitiveType
+        }?.apply { isAccessible = true }
+    }
+
     /**
      * Installs display-transition hot-swap hooks inside `system_server`.
      * Must be invoked exclusively from `HookEntry.onSystemServerStarting`.
@@ -64,6 +99,11 @@ internal object GlassHotSwap {
                 ?.apply { isAccessible = true }
             val interactiveField = mapperCls.declaredFields.firstOrNull { it.name == "mInteractive" }
                 ?.apply { isAccessible = true }
+            val getIdMethod = runCatching {
+                Class.forName("android.hardware.devicestate.DeviceState", false, loader)
+                    .getMethod("getIdentifier")
+                    .apply { isAccessible = true }
+            }.getOrNull()
 
             module.hook(method).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
@@ -71,8 +111,8 @@ internal object GlassHotSwap {
                     val self = chain.getThisObject() ?: return chain.proceed()
                     val interactive = runCatching { interactiveField?.getBoolean(self) != false }.getOrDefault(true)
                     if (!interactive) return chain.proceed()
-                    val cur = runCatching { stateField?.getInt(self) ?: -1 }.getOrDefault(-1)
-                    val pending = runCatching { pendingField?.getInt(self) ?: -1 }.getOrDefault(-1)
+                    val cur = readDeviceStateId(stateField, self, getIdMethod)
+                    val pending = readDeviceStateId(pendingField, self, getIdMethod)
                     if (isDualTransition(cur, pending)) {
                         hotSwapUntilMs = SystemClock.uptimeMillis() + HOT_SWAP_WINDOW_MS
                         HookRuntime.log("GLASS_HOTSWAP skip STATE_OFF wait ($cur -> $pending)")
@@ -121,44 +161,85 @@ internal object GlassHotSwap {
                     it.parameterTypes[0] == Int::class.javaPrimitiveType
             } ?: throw NoSuchMethodException("sendUpdatesForDisplaysLocked(int)")
             method.isAccessible = true
-            val repoField = mapperCls.declaredFields.firstOrNull { it.name == "mDisplayDeviceRepo" }
+            val updatesField = mapperCls.declaredFields.firstOrNull { it.name == "mLogicalDisplaysToUpdate" }
                 ?.apply { isAccessible = true }
-            val sendUpdateMethod = mapperCls.declaredFields.firstOrNull { it.name == "mLogicalDisplaysToUpdate" }
+            val listenerField = mapperCls.declaredFields.firstOrNull { it.name == "mListener" }
                 ?.apply { isAccessible = true }
+            val getDisplay1 = mapperCls.declaredMethods.firstOrNull {
+                it.name == "getDisplayLocked" &&
+                    it.parameterCount == 1 &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType
+            }?.apply { isAccessible = true }
+            val getDisplay2 = if (getDisplay1 == null) {
+                mapperCls.declaredMethods.firstOrNull {
+                    it.name == "getDisplayLocked" &&
+                        it.parameterCount == 2 &&
+                        it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                        it.parameterTypes[1] == Boolean::class.javaPrimitiveType
+                }?.apply { isAccessible = true }
+            } else {
+                null
+            }
+            val logicalDisplayCls = runCatching {
+                Class.forName("com.android.server.display.LogicalDisplay", false, loader)
+            }.getOrNull()
+            var cachedListenerCls: Class<*>? = null
+            var cachedOnEvent: Method? = null
 
             module.hook(method).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val msg = chain.getArg(0) as? Int ?: return chain.proceed()
-                    if (msg != EVENT_SWAPPED || !isHotSwapActive()) return chain.proceed()
+                    if (msg != EVENT_SWAPPED || !isHotSwapActive() ||
+                        SystemClock.uptimeMillis() > hotSwapUntilMs
+                    ) {
+                        return chain.proceed()
+                    }
                     val self = chain.getThisObject() ?: return chain.proceed()
-                    val handled = runCatching {
-                        val updates = sendUpdateMethod?.get(self) ?: return@runCatching false
-                        val repo = repoField?.get(self)
-                        if (updates is SparseIntArray && updates.size() > 1) {
-                            // Ensure displayId 0 is dispatched first (ascending order)
-                            val ids = IntArray(updates.size()) { updates.keyAt(it) }
-                            val vals = IntArray(updates.size()) { updates.valueAt(it) }
-                            val order = ids.indices.sortedBy { ids[it] }
-                            if (order != ids.indices.toList()) {
-                                val temp = updates.clone()
-                                temp.clear()
-                                for (idx in order) temp.append(ids[idx], vals[idx])
-                                sendUpdateMethod.set(self, temp)
-                            }
-                            if (repo != null) {
-                                HookRuntime.log("GLASS_HOTSWAP EVENT_SWAPPED ordered ascending (${ids.sorted()})")
-                            }
-                            true
-                        } else if (updates is SparseArray<*> && updates.size() > 1) {
-                            val keys = IntArray(updates.size()) { updates.keyAt(it) }
-                            HookRuntime.log("GLASS_HOTSWAP EVENT_SWAPPED sparse keys=${keys.sorted()}")
-                            true
-                        } else {
-                            false
+                    val dispatched = runCatching {
+                        val updates = updatesField?.get(self) as? SparseIntArray ?: return@runCatching false
+                        if (updates.size() < 2 || (updates.get(0, 0) and EVENT_SWAPPED) == 0) {
+                            return@runCatching false
                         }
+                        val listener = listenerField?.get(self) ?: return@runCatching false
+                        val listenerCls = listener.javaClass
+                        val onEvent = if (cachedListenerCls === listenerCls && cachedOnEvent != null) {
+                            cachedOnEvent!!
+                        } else {
+                            findOnEventMethod(listenerCls, logicalDisplayCls)?.also {
+                                cachedListenerCls = listenerCls
+                                cachedOnEvent = it
+                            } ?: return@runCatching false
+                        }
+                        if (getDisplay1 == null && getDisplay2 == null) return@runCatching false
+
+                        // SparseIntArray stores keys strictly ascending, whereas AOSP iterates backwards.
+                        val pending = ArrayList<Pair<Int, Any>>(updates.size())
+                        for (i in 0 until updates.size()) {
+                            val mask = updates.valueAt(i)
+                            if ((mask and EVENT_SWAPPED) == 0) continue
+                            val id = updates.keyAt(i)
+                            val display = if (getDisplay1 != null) {
+                                getDisplay1.invoke(self, id)
+                            } else {
+                                getDisplay2!!.invoke(self, id, true)
+                            } ?: return@runCatching false
+                            pending.add(id to display)
+                        }
+                        if (pending.size < 2) return@runCatching false
+
+                        for ((_, display) in pending) {
+                            onEvent.invoke(listener, display, EVENT_SWAPPED)
+                        }
+                        HookRuntime.log(
+                            "GLASS_HOTSWAP 主屏优先分发 SWAPPED：${pending.joinToString(",") { it.first.toString() }}",
+                        )
+                        true
+                    }.onFailure {
+                        HookRuntime.log("GLASS_HOTSWAP 升序分发异常，回退原生：${it.javaClass.simpleName}: ${it.message}")
                     }.getOrDefault(false)
-                    if (handled) {
+                    if (dispatched) {
                         hotSwapUntilMs = SystemClock.uptimeMillis() + HOT_SWAP_WINDOW_MS
+                        return null
                     }
                     return chain.proceed()
                 }

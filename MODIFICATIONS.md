@@ -736,6 +736,17 @@ SurfaceFlinger 与 `MiuiKeyguardPictorialWallpaper` 实机排查定位到根因�
   - `app/build.gradle.kts`、`hook/HookEntry.kt`：升版至 **`1.2.0.3`（versionCode `23`）**。
   - `app/src/test/.../GlassProjectionMathTest.kt`：新增应用内 `closeAngle = 150` 对称切 `state 6` 与闭合零黑幕、`closeAngle = 2` 兼容、`5 → 6` 单次转场与 `cyberHoldMs` 最短停留时长单测。
 
+### 阶段 39：`1.2.0.4` 修复 `system_server` 作用域与 `GlassHotSwap` 两处静默失效 Bug（2026-12-31）
+
+- **静态作用域修正**：
+  - `app/src/main/resources/META-INF/xposed/scope.list`：将第 7 行 `android` 修正为 `system`（libxposed API 102 / `staticScope=true` 下 `system_server` 匹配的静态作用域条目为 `system`）。
+  - `ui/GlassProjectionDetail.kt`：同步将热切换副标题提示更新为「系统框架 (system)」。
+  - `AGENTS.md`：第 4.1 节补充第 7 条红线（严禁在 `scope.list` 中将系统框架写成 `android`）。
+- **`hook/GlassHotSwap.kt` 两处 `system_server` Hook 修复**：
+  - Hook #1（`LogicalDisplayMapper#areAllTransitioningDisplaysOffLocked`）：Android 16 下 `mDeviceState` / `mPendingDeviceState` 为 `DeviceState` 对象而非 `int`，改由 `readDeviceStateId()` 反射调用 `DeviceState#getIdentifier()`（兼容 `Number` 旧版字段）。
+  - Hook #3（`LogicalDisplayMapper#sendUpdatesForDisplaysLocked(int)`）：在 `EVENT_SWAPPED (8)` 且处于热切换窗口内、`updates.size() >= 2 && (updates.get(0, 0) and EVENT_SWAPPED) != 0` 时，按 `displayId` 升序直接调用 `mListener#onLogicalDisplayEventLocked(display, EVENT_SWAPPED)` 并返回 `null` 短路原逆序遍历（任一反射步骤失败则安全回退 `chain.proceed()`）。
+- **版本递增**：`app/build.gradle.kts`、`hook/HookEntry.kt` 升版至 **`1.2.0.4`（versionCode `24`）**。
+
 未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、既有上游 `OpenSourceLicenses` 与 `MIT_License.md` 原条目、`META-INF/xposed/java_init.list`、以及阶段 36 已验证通过的外屏 Alive AOD 修复文件。
 
 

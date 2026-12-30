@@ -53,13 +53,14 @@
 
 ## 4. 长期防踩坑红线
 
-### 4.1 已证伪的 6 条错误技术路线（严禁重试）
+### 4.1 已证伪的 7 条错误技术路线（严禁重试）
 1. **原生 `small_home` / `small_lock` 四壁纸**：HyperOS 3 的 Launcher / Keyguard 渲染通路不读取小屏槽位，无法靠原生槽位显示四张独立壁纸。
 2. **在 `onPackageReady` 安装 `system_server` Hook**：libxposed API 102 在系统框架进程只回调 `onSystemServerStarting`。
 3. **空闲时将 `VirtualDisplay.surface` 置 `null` 后重绑**：Android 16 上重绑同一 `Surface` 后镜像端不再产帧，重新激活后投影全透明。
 4. **提前 20° 启用 `coverArmedActive` / `drawPrimaryCover` 传 `targetInner=true`**：分别导致旧主屏提前闪目标图，以及内屏右半边被 `FOLD_FRAG` 截断透闪旧帧。
 5. **延后销毁 `he-glass-secondary` 填补 `5→0` 黑屏空窗**：`Display 1` 在 `5→0` 进入 `OFF` 态且被收进 `SyncGroup`，不及时销毁会卡死 `SyncGroup` 至 2s 超时。
 6. **仅靠 JVM `ShutdownHook` 在 `killall SystemUI` 时摘壁纸层**：Android ART 收到 `SIGTERM` 直接退出不保证执行 `ShutdownHook`，必须后置 `am force-stop com.miui.miwallpaper`。
+7. **在 `META-INF/xposed/scope.list` 中把系统框架写成 `android`**：libxposed API 102（`staticScope=true`）下 `system_server` 匹配的静态作用域条目是 `system`（而非 `android`），写成 `android` 会被按普通包存库，导致开机注入 `system_server` 时永远无法加载模块。
 
 ### 4.2 进程重启顺序红线
 - 改动 `system_server` Hook（如 `GlassHotSwap.kt`）或 `META-INF/xposed/scope.list` 后，必须**整机重启**才会生效。

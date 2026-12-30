@@ -239,7 +239,7 @@ internal fun GlassProjectionDetail() {
                 }
                 SwitchRow(
                     title = "实验性免断电热切换",
-                    summary = "需在 Vector/LSPosed 中勾选「系统框架 (android)」并整机重启生效；抑制原生 CoverLeash 与切换黑边",
+                    summary = "需在 Vector/LSPosed 中勾选「系统框架 (system)」并整机重启生效；抑制原生 CoverLeash 与切换黑边",
                     checked = hotSwap,
                     onCheckedChange = { on ->
                         hotSwap = on
