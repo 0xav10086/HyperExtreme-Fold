@@ -369,6 +369,20 @@ class MaskPrefs(context: Context) {
         prefs.edit().putBoolean(KEY_GLASS_HANDOFF_FADE, value).commit()
     }
 
+    val glassHandoffStyle: Int
+        get() = prefs.getInt(KEY_GLASS_HANDOFF_STYLE, GlassFlag.DEFAULT_HANDOFF_STYLE).coerceIn(0, 1)
+
+    fun setGlassHandoffStyle(value: Int) {
+        prefs.edit().putInt(KEY_GLASS_HANDOFF_STYLE, value.coerceIn(0, 1)).commit()
+    }
+
+    val glassCyberHoldMs: Int
+        get() = prefs.getInt(KEY_GLASS_CYBER_HOLD_MS, GlassFlag.DEFAULT_CYBER_HOLD_MS).coerceIn(0, 800)
+
+    fun setGlassCyberHoldMs(value: Int) {
+        prefs.edit().putInt(KEY_GLASS_CYBER_HOLD_MS, value.coerceIn(0, 800)).commit()
+    }
+
     fun resetGlassDefaults() {
         prefs.edit()
             .putInt(KEY_GLASS_BLUR, GlassFlag.DEFAULT_BLUR)
@@ -382,6 +396,8 @@ class MaskPrefs(context: Context) {
             .putBoolean(KEY_GLASS_DUAL_SCREEN, false)
             .putBoolean(KEY_GLASS_HOT_SWAP, false)
             .putBoolean(KEY_GLASS_HANDOFF_FADE, true)
+            .putInt(KEY_GLASS_HANDOFF_STYLE, GlassFlag.DEFAULT_HANDOFF_STYLE)
+            .putInt(KEY_GLASS_CYBER_HOLD_MS, GlassFlag.DEFAULT_CYBER_HOLD_MS)
             .commit()
     }
 
@@ -1719,5 +1735,7 @@ class MaskPrefs(context: Context) {
         const val KEY_GLASS_DUAL_SCREEN = "glass_dual_screen"
         const val KEY_GLASS_HOT_SWAP = "glass_hot_swap"
         const val KEY_GLASS_HANDOFF_FADE = "glass_handoff_fade"
+        const val KEY_GLASS_HANDOFF_STYLE = "glass_handoff_style"
+        const val KEY_GLASS_CYBER_HOLD_MS = "glass_cyber_hold_ms"
     }
 }

@@ -115,7 +115,8 @@ internal object GlassProjectionHost {
                                             "global=${next.globalMode} customSwitch=${next.customSwitch} " +
                                             "open=${next.openAngle}° close=${next.closeAngle}° " +
                                             "dual=${next.dualScreen} hotSwap=${next.hotSwap} " +
-                                            "handoffFade=${next.handoffFade}）",
+                                            "handoffFade=${next.handoffFade} style=${next.handoffStyle} " +
+                                            "cyberHold=${next.cyberHoldMs}ms）",
                                     )
                                     val created = Engine(ctx.applicationContext)
                                     engine = created
@@ -173,6 +174,8 @@ internal object GlassProjectionHost {
             dualScreen = HookRuntime.systemProperty(GlassFlag.PROP_DUAL_SCREEN) == "1",
             hotSwap = HookRuntime.systemProperty(GlassFlag.PROP_HOT_SWAP) == "1",
             handoffFade = HookRuntime.systemProperty(GlassFlag.PROP_HANDOFF_FADE) != "0",
+            handoffStyle = propInt(GlassFlag.PROP_HANDOFF_STYLE, GlassFlag.DEFAULT_HANDOFF_STYLE).coerceIn(0, 1),
+            cyberHoldMs = propInt(GlassFlag.PROP_CYBER_HOLD_MS, GlassFlag.DEFAULT_CYBER_HOLD_MS).coerceIn(0, 800),
         )
     }
 
@@ -1262,6 +1265,7 @@ internal object GlassProjectionHost {
             var program = 0
             var pyramid: GlassBlurPyramid? = null
             var secPyramid: GlassBlurPyramid? = null
+            var cyberOverlay: GlassCyberOverlay? = null
             var mirror: VirtualDisplay? = null
             var inputSurface: Surface? = null
             var surfaceTexture: SurfaceTexture? = null
@@ -1356,6 +1360,8 @@ internal object GlassProjectionHost {
                 vertices.put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)).position(0)
                 pyramid = GlassBlurPyramid(bufferSize, vertices)
                 secPyramid = GlassBlurPyramid(bufferSize, vertices)
+                cyberOverlay = GlassCyberOverlay(vertices)
+                val engineStartAt = SystemClock.uptimeMillis()
 
                 // Allocate 4-slot snapshot textures and warm from disk/provider fallback
                 for (slot in SLOTS) {
@@ -1484,6 +1490,12 @@ internal object GlassProjectionHost {
 
                     val sourceChanged = sourceReady.getAndSet(false)
 
+                    val cyberMinHold = if (c.handoffStyle == GlassFlag.STYLE_CYBERPUNK) {
+                        c.cyberHoldMs.toLong()
+                    } else {
+                        0L
+                    }
+
                     // Compute handoff darkness (dual-screen vs single-screen)
                     val dualDarkness = if (c.dualScreen && interactiveAllowed) {
                         dualFade.update(
@@ -1496,6 +1508,7 @@ internal object GlassProjectionHost {
                             enabled = c.handoffFade,
                             inApp = inApp,
                             closeAngle = c.closeAngle,
+                            minHoldMs = cyberMinHold,
                         )
                     } else {
                         dualFade.reset()
@@ -1524,11 +1537,13 @@ internal object GlassProjectionHost {
 
                     val singleFadeEnabled = !c.dualScreen && c.customSwitch && interactiveAllowed
                     screenFade.configure(c.openAngle, c.closeAngle)
-                    screenFade.update(now, rawAngle, inner, singleFadeEnabled, held)
+                    screenFade.update(now, rawAngle, inner, singleFadeEnabled, held, minHoldMs = cyberMinHold)
                     val coverToken = screenFade.token()
                     val fadeActive = if (c.dualScreen) dualFade.active() else screenFade.active()
                     val darkness = if (c.dualScreen) dualDarkness else screenFade.darkness()
                     val fullBlackout = if (c.dualScreen) dualFade.isBlackout() else screenFade.backing()
+                    val cyberActive = c.handoffStyle == GlassFlag.STYLE_CYBERPUNK && darkness > 0.001f
+                    val timeSec = ((now - engineStartAt) % 600_000L) / 1000f
                     setBlackoutVisible(fullBlackout)
 
                     val coverReady = if (!c.dualScreen) {
@@ -1540,7 +1555,7 @@ internal object GlassProjectionHost {
                             on = displayOn,
                             valid = sw > 0 && sh > 0,
                             fresh = sourceChanged,
-                            minimumWait = if (inner) 120L else 450L,
+                            minimumWait = max(if (inner) 120L else 450L, cyberMinHold),
                         )
                     } else false
                     val waitingForCover = coverToken != 0L && !coverReady
@@ -1650,6 +1665,14 @@ internal object GlassProjectionHost {
                             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                             EGL14.eglSwapBuffers(eglDisplay, eglWindow)
                         }
+                    } else if (cyberActive) {
+                        // Native GLES 2.0 cyberpunk glitch handoff transition (100% offline, continuous time).
+                        drawGate.reset()
+                        val cyberAlpha = if (fullBlackout) 1f else darkness.coerceIn(0f, 1f)
+                        cyberOverlay.draw(bufferSize, timeSec, cyberAlpha, sw, sh)
+                        if (EGL14.eglSwapBuffers(eglDisplay, eglWindow) && coverReady && coverToken != 0L) {
+                            screenFade.contentReady(coverToken, now)
+                        }
                     } else if (c.dualScreen && dualFade.isBlackout()) {
                         // Locked solid black during HOLD_FOR_SWAP / WAIT / darkness >= 0.999f.
                         drawGate.reset()
@@ -1722,9 +1745,15 @@ internal object GlassProjectionHost {
                         val secRot = secResolved.rotation
                         val secInner = secResolved.inner
                         val secTarget = targetSecondarySlot()
-                        val useLiveMirror = activeDeviceState == GlassProjectionMath.STATE_DUAL_INNER_PRIMARY && inApp
+                        val useLiveMirror = (activeDeviceState == GlassProjectionMath.STATE_DUAL_INNER_PRIMARY ||
+                            activeDeviceState == GlassProjectionMath.STATE_DUAL_OUTER_PRIMARY) && inApp
                         if (EGL14.eglMakeCurrent(eglDisplay, secEglWindow, secEglWindow, eglContext)) {
-                            if (c.dualScreen && dualFade.isBlackout()) {
+                            if (c.handoffStyle == GlassFlag.STYLE_CYBERPUNK && dualDarkness > 0.001f) {
+                                val secCyberAlpha = if (dualFade.isBlackout()) 1f else dualDarkness.coerceIn(0f, 1f)
+                                cyberOverlay.draw(bufferSize, timeSec, secCyberAlpha, secW, secH)
+                                EGL14.eglSwapBuffers(eglDisplay, secEglWindow)
+                                drawGate.reset()
+                            } else if (c.dualScreen && dualFade.isBlackout()) {
                                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
                                 GLES20.glViewport(0, 0, bufferSize, bufferSize)
                                 GLES20.glClearColor(0f, 0f, 0f, 1f)
@@ -1806,6 +1835,7 @@ internal object GlassProjectionHost {
                         GLES20.glDeleteTextures(ids.size, ids, 0)
                     }
                 }
+                runCatching { cyberOverlay?.close() }
                 runCatching { secPyramid?.close() }
                 runCatching { pyramid?.close() }
                 runCatching { if (program != 0) GLES20.glDeleteProgram(program) }

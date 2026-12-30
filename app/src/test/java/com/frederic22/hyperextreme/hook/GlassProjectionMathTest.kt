@@ -329,6 +329,136 @@ class GlassProjectionMathTest {
     }
 
     @Test
+    fun dualScreenInAppSymmetricClose150EntersState6AndReleasesCleanly() {
+        val model = GlassEarlyDisplayModel()
+        model.configure(open = 5, close = 150, dualScreen = true)
+
+        // Open in-app past 5° -> state 5 (inner primary + outer live mirror)
+        assertEquals(-1, model.update(0.0f, allowed = true, primaryInner = false, inApp = true))
+        assertEquals(0, model.update(3.0f, allowed = true, primaryInner = false, inApp = true))
+        assertEquals(5, model.update(5.0f, allowed = true, primaryInner = false, inApp = true))
+        // Unfold flat -> releases cleanly to -1 (state 3)
+        assertEquals(-1, model.update(177.6f, allowed = true, primaryInner = true, inApp = true))
+
+        // Close from flat with closeAngle=150 -> enters state 5 then switches symmetrically to state 6 at <= 150°
+        assertEquals(5, model.update(170.0f, allowed = true, primaryInner = true, inApp = true))
+        assertEquals(5, model.update(160.0f, allowed = true, primaryInner = true, inApp = true))
+        assertEquals(6, model.update(150.0f, allowed = true, primaryInner = true, inApp = true))
+
+        // Once primaryInner becomes false under state 6, continuing to close MUST stay in state 6 (no bounce to 5)
+        assertEquals(6, model.update(120.0f, allowed = true, primaryInner = false, inApp = true))
+        assertEquals(6, model.update(40.0f, allowed = true, primaryInner = false, inApp = true))
+        assertEquals(6, model.update(3.0f, allowed = true, primaryInner = false, inApp = true))
+        // Fully closed releases to -1 (state 0) with zero primary swap
+        assertEquals(-1, model.update(0.5f, allowed = true, primaryInner = false, inApp = true))
+
+        // Also test closeAngle=2 compatibility (stays state 5 -> 0 -> -1)
+        val compat = GlassEarlyDisplayModel()
+        compat.configure(open = 5, close = 2, dualScreen = true)
+        assertEquals(-1, compat.update(180.0f, allowed = true, primaryInner = true, inApp = true))
+        assertEquals(5, compat.update(170.0f, allowed = true, primaryInner = true, inApp = true))
+        assertEquals(5, compat.update(3.0f, allowed = true, primaryInner = true, inApp = true))
+        assertEquals(0, compat.update(2.0f, allowed = true, primaryInner = true, inApp = true))
+        assertEquals(-1, compat.update(0.4f, allowed = true, primaryInner = false, inApp = true))
+    }
+
+    @Test
+    fun dualHandoffFadeInAppCloseToState6SingleTransitionAndZeroBlackoutAtClosedEnd() {
+        val fade = GlassDualHandoffFade()
+        // Steady state 5 inner in-app at 160°
+        assertEquals(
+            0f,
+            fade.update(0L, 160.0f, true, 5, "1916x2160:0", false, true, inApp = true, closeAngle = 150),
+            0.001f,
+        )
+        // Closing hits closeAngle=150° -> 5 -> 6 triggers single transition
+        fade.update(10L, 150.0f, true, 6, "1916x2160:0", false, true, inApp = true, closeAngle = 150)
+        assertTrue("5 -> 6 should activate single handoff fade", fade.active())
+        val mid = fade.update(55L, 148.0f, true, 6, "1916x2160:0", false, true, inApp = true, closeAngle = 150)
+        assertEquals(0.5f, mid, 0.001f)
+        // Locks at 1f waiting for physical swap
+        assertEquals(
+            1f,
+            fade.update(110L, 145.0f, true, 6, "1916x2160:0", false, true, inApp = true, closeAngle = 150),
+            0.001f,
+        )
+        assertTrue(fade.isBlackout())
+        // Physical swap arrives -> WAIT (sets lastGeom="1080x2520:0", stableAt=-1)
+        assertEquals(
+            1f,
+            fade.update(160L, 140.0f, false, 6, "1080x2520:0", true, true, inApp = true, closeAngle = 150),
+            0.001f,
+        )
+        // First fresh frame after swap marks stableAt=250ms (starts 60ms stability window)
+        assertEquals(
+            1f,
+            fade.update(250L, 130.0f, false, 6, "1080x2520:0", true, true, inApp = true, closeAngle = 150),
+            0.001f,
+        )
+        // After 60ms stability (320ms, waited=160ms>=80ms) -> single REVEAL
+        assertEquals(
+            1f,
+            fade.update(320L, 120.0f, false, 6, "1080x2520:0", true, true, inApp = true, closeAngle = 150),
+            0.001f,
+        )
+        assertTrue(fade.isRevealing())
+        assertEquals(
+            0f,
+            fade.update(520L, 100.0f, false, 6, "1080x2520:0", true, true, inApp = true, closeAngle = 150),
+            0.001f,
+        )
+        assertFalse(fade.active())
+
+        // Continuing to fully close under state 6 -> -1 (outer already primary): ZERO blackout
+        assertEquals(
+            0f,
+            fade.update(600L, 2.0f, false, 6, "1080x2520:0", false, true, inApp = true, closeAngle = 150),
+            0.001f,
+        )
+        assertEquals(
+            0f,
+            fade.update(650L, 0.5f, false, -1, "1080x2520:0", false, true, inApp = true, closeAngle = 150),
+            0.001f,
+        )
+        assertFalse(fade.active())
+        assertFalse(fade.isBlackout())
+    }
+
+    @Test
+    fun dualHandoffFadeRespectsCyberHoldMinWait() {
+        val fade = GlassDualHandoffFade()
+        // Initialize state 5 inner, then jump to state 6 & physical swap with minHoldMs=350
+        fade.update(0L, 160.0f, true, 5, "1916x2160:0", false, true, inApp = true, closeAngle = 150, minHoldMs = 350L)
+        fade.update(10L, 150.0f, true, 6, "1916x2160:0", false, true, inApp = true, closeAngle = 150, minHoldMs = 350L)
+        // Swap at t=100ms
+        assertEquals(
+            1f,
+            fade.update(100L, 145.0f, false, 6, "1080x2520:0", true, true, inApp = true, closeAngle = 150, minHoldMs = 350L),
+            0.001f,
+        )
+        // Even though fresh frame already arrived at 100ms and >60ms passed, at t=260ms (waited=160ms < 350ms) MUST stay blackout
+        assertEquals(
+            1f,
+            fade.update(260L, 140.0f, false, 6, "1080x2520:0", true, true, inApp = true, closeAngle = 150, minHoldMs = 350L),
+            0.001f,
+        )
+        assertTrue("should still hold blackout before cyberHoldMs=350", fade.isBlackout())
+        assertFalse(fade.isRevealing())
+
+        // At t=450ms (waited=350ms >= 350ms and frame stable), enters REVEAL smoothly
+        fade.update(450L, 135.0f, false, 6, "1080x2520:0", true, true, inApp = true, closeAngle = 150, minHoldMs = 350L)
+        assertTrue("should enter reveal once cyberHoldMs elapsed", fade.isRevealing())
+        val midRev = fade.update(540L, 130.0f, false, 6, "1080x2520:0", true, true, inApp = true, closeAngle = 150, minHoldMs = 350L)
+        assertTrue("reveal should descend smoothly: $midRev", midRev in 0.01f..0.99f)
+        assertEquals(
+            0f,
+            fade.update(650L, 120.0f, false, 6, "1080x2520:0", true, true, inApp = true, closeAngle = 150, minHoldMs = 350L),
+            0.001f,
+        )
+        assertFalse(fade.active())
+    }
+
+    @Test
     fun holdGateDisabledAtZeroSeconds() {
         val gate = GlassFoldHoldGate()
         gate.configure(seconds = 0, startDeg = 1)

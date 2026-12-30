@@ -51,6 +51,8 @@ internal fun GlassProjectionDetail() {
     var dualScreen by remember { mutableStateOf(prefs.glassDualScreen) }
     var hotSwap by remember { mutableStateOf(prefs.glassHotSwap) }
     var handoffFade by remember { mutableStateOf(prefs.glassHandoffFade) }
+    var handoffStyle by remember { mutableIntStateOf(prefs.glassHandoffStyle) }
+    var cyberHoldMs by remember { mutableIntStateOf(prefs.glassCyberHoldMs) }
 
     fun pushCurrent() {
         GlassFlag.push(
@@ -67,6 +69,8 @@ internal fun GlassProjectionDetail() {
                 dualScreen = dualScreen,
                 hotSwap = hotSwap,
                 handoffFade = handoffFade,
+                handoffStyle = handoffStyle,
+                cyberHoldMs = cyberHoldMs,
             ),
         )
     }
@@ -188,7 +192,7 @@ internal fun GlassProjectionDetail() {
             Column {
                 SwitchRow(
                     title = "开合双屏同亮",
-                    summary = "利用设备状态 5/6 与 Display 1 副屏实时投影：桌面/锁屏走端点交接（0→6→3 / 3→5→0），应用内展开直切真主屏",
+                    summary = "利用设备状态 5/6 与 Display 1 副屏实时投影：桌面/锁屏走端点交接（0→6→3 / 3→5→0）；应用内展开 5° 切内屏真布局，合拢 150° 切外屏真布局",
                     checked = dualScreen,
                     onCheckedChange = { on ->
                         dualScreen = on
@@ -206,6 +210,33 @@ internal fun GlassProjectionDetail() {
                         pushCurrent()
                     },
                 )
+                DropdownRow(
+                    title = "交接转场样式",
+                    options = HandoffStyleOptions,
+                    selectedIndex = handoffStyle.coerceIn(0, 1),
+                    onSelect = { idx ->
+                        val next = idx.coerceIn(0, 1)
+                        handoffStyle = next
+                        prefs.setGlassHandoffStyle(next)
+                        pushCurrent()
+                    },
+                    summary = "同时适用于双屏交接与单屏自定义切屏；赛博朋克故障为纯原生 OpenGL 着色器（100% 离线，无 WebView）",
+                )
+                if (handoffStyle == GlassFlag.STYLE_CYBERPUNK) {
+                    ParallaxSliderRow(
+                        title = "赛博转场停留时长",
+                        summary = "交接黑幕阶段的最短展示时长；设为 0 表示紧贴真实换屏空窗不额外停留（默认 350 ms）",
+                        text = if (cyberHoldMs == 0) "紧贴换屏" else "$cyberHoldMs ms",
+                        value = cyberHoldMs.toFloat(),
+                        range = 0f..800f,
+                        steps = 15,
+                        onValueChange = { cyberHoldMs = ((it / 50f).roundToInt() * 50).coerceIn(0, 800) },
+                        onFinished = {
+                            prefs.setGlassCyberHoldMs(cyberHoldMs)
+                            pushCurrent()
+                        },
+                    )
+                }
                 SwitchRow(
                     title = "实验性免断电热切换",
                     summary = "需在 Vector/LSPosed 中勾选「系统框架 (android)」并整机重启生效；抑制原生 CoverLeash 与切换黑边",
@@ -225,16 +256,16 @@ internal fun GlassProjectionDetail() {
                             hotSwap = true
                             handoffFade = true
                             openAngle = 5
-                            closeAngle = 2
+                            closeAngle = 150
                             prefs.setGlassGlobal(true)
                             prefs.setGlassCustomSwitch(true)
                             prefs.setGlassDualScreen(true)
                             prefs.setGlassHotSwap(true)
                             prefs.setGlassHandoffFade(true)
                             prefs.setGlassOpenAngle(5)
-                            prefs.setGlassCloseAngle(2)
+                            prefs.setGlassCloseAngle(150)
                             pushCurrent()
-                            AppToast.show(ctx, "已套用双屏推荐配置（展开 5° / 合拢 2°）")
+                            AppToast.show(ctx, "已套用双屏推荐配置（展开 5° / 合拢 150°）")
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -269,7 +300,7 @@ internal fun GlassProjectionDetail() {
                     )
                     ParallaxSliderRow(
                         title = "合拢切外屏角度",
-                        summary = "合拢低于该角度时切回外屏（2..170°，推荐双屏 2° / 默认 120°）",
+                        summary = "合拢低于该角度时切回外屏（2..170°，双屏推荐 150° 提前切外屏真单栏布局；偏好合拢到底再换屏可拉至 2°）",
                         text = "${closeAngle}°",
                         value = closeAngle.toFloat(),
                         range = 2f..170f,
@@ -301,6 +332,8 @@ internal fun GlassProjectionDetail() {
                 dualScreen = false
                 hotSwap = false
                 handoffFade = true
+                handoffStyle = GlassFlag.DEFAULT_HANDOFF_STYLE
+                cyberHoldMs = GlassFlag.DEFAULT_CYBER_HOLD_MS
                 pushCurrent()
                 AppToast.show(ctx, "已恢复玻璃投影默认参数")
             },
@@ -320,10 +353,12 @@ internal fun GlassProjectionDetail() {
             insideMargin = PaddingValues(16.dp),
         ) {
             Text(
-                text = "说明：核心光学投影、7 级实时模糊金字塔与防误触门控移植自开源项目 GlassProjection / TabFold（MIT 许可），已针对 Xiaomi MIX Fold 3（babylon）的 fold_status 磁吸接触与原生竖屏内屏适配。静止展平或完全合拢 200ms 后自动断开镜像采样，零待机 GPU 占用。",
+                text = "说明：核心光学投影、7 级实时模糊金字塔与防误触门控移植自开源项目 GlassProjection / TabFold（MIT 许可），已针对 Xiaomi MIX Fold 3（babylon）的 fold_status 磁吸接触与原生竖屏内屏适配。赛博朋克故障转场视觉灵感源自 Cyberpunk Error page（ltrademark，MIT 许可），以纯原生 OpenGL ES 2.0 离线实现。静止展平或完全合拢 200ms 后自动断开镜像采样，零待机 GPU 占用。",
                 style = MiuixTheme.textStyles.body2,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
         }
     }
 }
+
+private val HandoffStyleOptions = listOf("纯黑渐变", "赛博朋克故障")

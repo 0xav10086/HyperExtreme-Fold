@@ -536,7 +536,7 @@ internal class GlassScreenFade {
         }
     }
 
-    fun update(now: Long, angle: Float, inner: Boolean, enabled: Boolean, held: Boolean) {
+    fun update(now: Long, angle: Float, inner: Boolean, enabled: Boolean, held: Boolean, minHoldMs: Long = 0L) {
         val switched = initialized && previousInner != inner
         initialized = true
         previousInner = inner
@@ -561,7 +561,8 @@ internal class GlassScreenFade {
         if (phase == WAIT) {
             dark = 1f
             backing = true
-            if (now - switchedAt >= MAX_WAIT_MS) {
+            val effectiveMaxWait = max(MAX_WAIT_MS, minHoldMs.coerceIn(0L, 800L) + MAX_WAIT_MS)
+            if (now - switchedAt >= effectiveMaxWait) {
                 phase = REVEAL
                 phaseAt = now
             } else {
@@ -770,6 +771,7 @@ internal class GlassDualHandoffFade {
         enabled: Boolean,
         inApp: Boolean,
         closeAngle: Int,
+        minHoldMs: Long = 0L,
     ): Float {
         if (!enabled) {
             val prev = initialized
@@ -797,7 +799,9 @@ internal class GlassDualHandoffFade {
                     activeDeviceState != GlassProjectionMath.STATE_DUAL_OUTER_PRIMARY &&
                     !prevInner && effAngle.isFinite() && effAngle >= 90f) ||
                 (prevState != GlassProjectionMath.STATE_DUAL_INNER_PRIMARY &&
-                    activeDeviceState == GlassProjectionMath.STATE_DUAL_INNER_PRIMARY && !prevInner)
+                    activeDeviceState == GlassProjectionMath.STATE_DUAL_INNER_PRIMARY && !prevInner) ||
+                (prevState != GlassProjectionMath.STATE_DUAL_OUTER_PRIMARY &&
+                    activeDeviceState == GlassProjectionMath.STATE_DUAL_OUTER_PRIMARY && prevInner)
             )
         initialized = true
         lastInner = inner
@@ -830,9 +834,12 @@ internal class GlassDualHandoffFade {
                 } else if (freshFrame && stableAt < 0L) {
                     stableAt = now
                 }
+                val holdMs = minHoldMs.coerceIn(0L, 800L)
+                val effectiveMinWait = max(MIN_WAIT_MS, holdMs)
+                val effectiveMaxWait = max(MAX_WAIT_MS, holdMs + MAX_WAIT_MS)
                 val waited = now - switchedAt
-                val stableReady = waited >= MIN_WAIT_MS && stableAt >= 0L && (now - stableAt) >= STABLE_MS
-                if (stableReady || waited >= MAX_WAIT_MS) {
+                val stableReady = waited >= effectiveMinWait && stableAt >= 0L && (now - stableAt) >= STABLE_MS
+                if (stableReady || waited >= effectiveMaxWait) {
                     phase = REVEAL
                     phaseAt = now
                     startDark = 1f
@@ -926,7 +933,8 @@ internal class GlassDualHandoffFade {
  * - Dual-screen mode (`dualScreen=true`):
  *   - Home/lockscreen (`inApp=false`): endpoint handoff (`0 -> 6 -> 3`, `3 -> 5 -> 0`), never swaps mid-fold;
  *   - In-app (`inApp=true`): opening >= openAngle jumps straight to `5` (`5 -> 3` zero blackout);
- *     closing <= closeAngle returns to `0` (and releases to `-1` at `<= 0.5°`).
+ *     closing <= closeAngle switches symmetrically to `6` when `closeAngle > 5` (native outer UI,
+ *     zero blackout on `6 -> 0`), or falls back to `0` when `closeAngle <= 5`.
  */
 internal class GlassEarlyDisplayModel {
     private var state = -1
@@ -991,7 +999,9 @@ internal class GlassEarlyDisplayModel {
             }
             // Entered mid-fold from an endpoint
             if (inApp) {
-                state = if (primaryInner || angle >= openAngle) {
+                state = if (primaryInner && closeAngle > 5 && angle <= closeAngle) {
+                    GlassProjectionMath.STATE_DUAL_OUTER_PRIMARY
+                } else if (primaryInner || angle >= openAngle) {
                     GlassProjectionMath.STATE_DUAL_INNER_PRIMARY
                 } else {
                     GlassProjectionMath.STATE_CLOSED
@@ -1015,14 +1025,21 @@ internal class GlassEarlyDisplayModel {
         trackDirection(angle)
 
         if (inApp) {
-            if (state != GlassProjectionMath.STATE_DUAL_INNER_PRIMARY &&
-                (direction > 0 || !primaryInner) && angle >= openAngle
-            ) {
+            val wantOpenToInner = when (state) {
+                GlassProjectionMath.STATE_CLOSED -> direction >= 0 && angle >= openAngle
+                GlassProjectionMath.STATE_DUAL_OUTER_PRIMARY -> direction > 0 && angle >= openAngle
+                else -> false
+            }
+            if (wantOpenToInner) {
                 state = GlassProjectionMath.STATE_DUAL_INNER_PRIMARY
             } else if (state == GlassProjectionMath.STATE_DUAL_INNER_PRIMARY &&
                 direction < 0 && angle <= closeAngle
             ) {
-                state = GlassProjectionMath.STATE_CLOSED
+                state = if (closeAngle > 5) {
+                    GlassProjectionMath.STATE_DUAL_OUTER_PRIMARY
+                } else {
+                    GlassProjectionMath.STATE_CLOSED
+                }
             }
         }
         // Desktop/lockscreen (`!inApp`) keeps current dual state (6 or 5) until endpoint hysteresis releases to -1

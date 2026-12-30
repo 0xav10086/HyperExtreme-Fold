@@ -719,6 +719,23 @@ SurfaceFlinger 与 `MiuiKeyguardPictorialWallpaper` 实机排查定位到根因�
   - `app/build.gradle.kts`、`hook/HookEntry.kt`：升版至 **`1.2.0.2`（versionCode `22`）**。
   - `app/src/test/.../GlassProjectionMathTest.kt`：新增延迟 `332ms` `swapped` 锁黑不回亮、`5 → -1` 展平不触发黑幕、`175.0°` 解锁不误进 `state 5`、`mapCrossAspectUv` 满高无压缩与 `resolveSecondaryDisplaySize` 滞后修正单测。
 
+### 阶段 38：`1.2.0.3` 应用内合拢对称切 `state 6` 与赛博朋克故障原生 GL 转场（2026-12-31）
+
+- **任务 1 — 应用内合拢对称切 `state 6`（外屏提前显示真实单栏应用）**：
+  - `hook/GlassProjectionMath.kt`：`GlassEarlyDisplayModel.updateDual()` 在应用内（`inApp == true`）且 `closeAngle > 5`（推荐 `150°`）时，合拢方向降到 `<= closeAngle` 直接切入 `state 6`（外屏主屏 + 内屏副屏），到达完全闭合释放 `-1` 时零换物理主屏、零黑屏；`closeAngle <= 5` 时兼容原端点合拢 `5 → 0`。防止 `state 6` 因 `!primaryInner` 被误弹回 `state 5`。
+  - `hook/GlassProjectionMath.kt`：`GlassDualHandoffFade.update()` 对 `3(-1) / 5 → 6` 对称触发单次交接转场，闭合端点 `6 → -1`（`!prevInner && effAngle < 90°`）严禁触发黑幕。
+  - `hook/GlassProjectionHost.kt`：副屏实时镜像条件 `useLiveMirror` 扩展为 `(STATE_DUAL_INNER_PRIMARY || STATE_DUAL_OUTER_PRIMARY) && inApp`。
+  - `ui/GlassProjectionDetail.kt`：「套用双屏推荐配置」调整为展开 `5°` / 合拢 `150°`，并同步更新提示文案。
+- **任务 2 — 原生 GLES 2.0 赛博朋克故障转场（零 WebView、100% 离线）**：
+  - `data/GlassFlag.kt`、`data/MaskPrefs.kt`：新增 `glass_handoff_style`（`0` 纯黑渐变 / `1` 赛博朋克故障）与 `glass_cyber_hold_ms`（`0..800ms`，默认 `350ms`），同步 `App` 冷启动补推与 `resetGlassDefaults()`。
+  - `hook/GlassCyberOverlay.kt`（新增）：基于参考样式（`ltrademark/pen/xpgprZ`，MIT）以纯原生 GLES 2.0 片元着色器 + 离屏 Canvas 预绘折叠屏主题文字纹理（`SYNC` / `DISPLAY HANDOFF` / `HYPEREXTREME FOLD`），复刻 `#11111b` 深黑蓝底、灰度故障雪花与扫线撕裂、`#afd33d` 荧光绿 overlay 辉光、`22px` 点阵网格、主标题双条水平切片撕裂与抖动/倾斜/微糊、RGB 色偏及底部徽章 `attn` 闪烁。
+  - `hook/GlassProjectionMath.kt`、`hook/GlassProjectionHost.kt`：`GlassDualHandoffFade` 与 `GlassScreenFade` 支持 `minHoldMs`（赛博样式下 `MIN_WAIT_MS` 取 `max(MIN_WAIT_MS, cyberHoldMs)`，保留安全上限防卡死）；主副屏均在赛博转场激活期间按连续动画节拍渲染，结束后恢复零功耗空闲停绘。
+  - `ui/GlassProjectionDetail.kt`：新增「交接转场样式」下拉与「赛博转场停留时长」滑块（`0..800ms`，步进 `50ms`，`0` 显示「紧贴换屏」）。
+  - `MIT_License.md`、`ui/MaskTabs.kt`、`README.md`：增补 `Cyberpunk Error page`（`Copyright © 2026 ltrademark`，MIT License）完整版权声明与致谢。
+- **版本与单测**：
+  - `app/build.gradle.kts`、`hook/HookEntry.kt`：升版至 **`1.2.0.3`（versionCode `23`）**。
+  - `app/src/test/.../GlassProjectionMathTest.kt`：新增应用内 `closeAngle = 150` 对称切 `state 6` 与闭合零黑幕、`closeAngle = 2` 兼容、`5 → 6` 单次转场与 `cyberHoldMs` 最短停留时长单测。
+
 未改动：`LICENSE`（与 GNU 官方 AGPL-3.0 文本逐字节一致）、既有上游 `OpenSourceLicenses` 与 `MIT_License.md` 原条目、`META-INF/xposed/java_init.list`、以及阶段 36 已验证通过的外屏 Alive AOD 修复文件。
 
 

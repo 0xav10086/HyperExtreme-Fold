@@ -1944,6 +1944,12 @@ private val OpenSourceLicenses = listOf(
         "GlassProjection / TabFold", "spideytznn / 6ZLeo（灵感源自 Elijah Semyonov）", "MIT",
         "https://github.com/spideytznn/GlassProjection",
     ),
+    // 玻璃投影「赛博朋克故障」交接转场视觉参考（2026-12-31, 0xav10086）：
+    // 纯原生 OpenGL ES 2.0 离线着色器复刻，无 WebView / 无联网素材。
+    OpenSourceEntry(
+        "Cyberpunk Error page", "ltrademark", "MIT",
+        "https://codepen.io/ltrademark/pen/xpgprZ",
+    ),
 )
 
 /**

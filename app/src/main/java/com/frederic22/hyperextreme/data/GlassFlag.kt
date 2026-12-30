@@ -46,12 +46,23 @@ object GlassFlag {
     /** 1 = 启用主屏交接黑屏渐变（渐暗 → 无感切换 → 渐亮）；0 = 关闭（默认开）。 */
     const val PROP_HANDOFF_FADE = "debug.hyperextreme.glass_handoff_fade"
 
+    /** 主屏交接转场样式：0 = 纯黑渐变（默认），1 = 赛博朋克故障。 */
+    const val PROP_HANDOFF_STYLE = "debug.hyperextreme.glass_handoff_style"
+
+    /** 赛博朋克故障转场最短停留时长（毫秒）：0..800，默认 350（0 = 紧贴换屏空窗）。 */
+    const val PROP_CYBER_HOLD_MS = "debug.hyperextreme.glass_cyber_hold_ms"
+
+    const val STYLE_BLACK = 0
+    const val STYLE_CYBERPUNK = 1
+
     const val DEFAULT_BLUR = 100
     const val DEFAULT_START_ANGLE = 1
     const val DEFAULT_STRETCH = 100
     const val DEFAULT_HOLD_SEC = 3
     const val DEFAULT_OPEN_ANGLE = 60
     const val DEFAULT_CLOSE_ANGLE = 120
+    const val DEFAULT_HANDOFF_STYLE = STYLE_BLACK
+    const val DEFAULT_CYBER_HOLD_MS = 350
 
     data class Config(
         val active: Boolean = false,
@@ -66,6 +77,8 @@ object GlassFlag {
         val dualScreen: Boolean = false,
         val hotSwap: Boolean = false,
         val handoffFade: Boolean = true,
+        val handoffStyle: Int = DEFAULT_HANDOFF_STYLE,
+        val cyberHoldMs: Int = DEFAULT_CYBER_HOLD_MS,
     )
 
     fun fromPrefs(prefs: MaskPrefs): Config = Config(
@@ -81,6 +94,8 @@ object GlassFlag {
         dualScreen = prefs.glassDualScreen,
         hotSwap = prefs.glassHotSwap,
         handoffFade = prefs.glassHandoffFade,
+        handoffStyle = prefs.glassHandoffStyle,
+        cyberHoldMs = prefs.glassCyberHoldMs,
     )
 
     /** 一次性推送全部玻璃投影属性（单次 root shell 调用，避免并发乱序）。 */
@@ -97,6 +112,8 @@ object GlassFlag {
             append("setprop ").append(PROP_DUAL_SCREEN).append(' ').append(if (config.dualScreen) 1 else 0).append("; ")
             append("setprop ").append(PROP_HOT_SWAP).append(' ').append(if (config.hotSwap) 1 else 0).append("; ")
             append("setprop ").append(PROP_HANDOFF_FADE).append(' ').append(if (config.handoffFade) 1 else 0).append("; ")
+            append("setprop ").append(PROP_HANDOFF_STYLE).append(' ').append(config.handoffStyle.coerceIn(0, 1)).append("; ")
+            append("setprop ").append(PROP_CYBER_HOLD_MS).append(' ').append(config.cyberHoldMs.coerceIn(0, 800)).append("; ")
             append("setprop ").append(PROP_ACTIVE).append(' ').append(if (config.active) 1 else 0)
         }
         Thread {
